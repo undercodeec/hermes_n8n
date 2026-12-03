@@ -20,6 +20,13 @@ export type CustomerMessageEvent = {
   createdAt: string;
 };
 
+export type PaymentReviewNeededEvent = {
+  transferPaymentId: string;
+  conversationId: string;
+  contactId: string;
+  proofMessageId: string;
+};
+
 @Injectable()
 export class ConversationEventsService
   implements OnModuleInit, OnModuleDestroy
@@ -64,9 +71,26 @@ export class ConversationEventsService
     this.subscriber.on('message', (channel, payload) => {
       if (channel !== this.channel) return;
       try {
-        const event = JSON.parse(payload) as CustomerMessageEvent;
-        if (!event.messageId || !event.conversationId) return;
-        this.emitLocally(event);
+        const event = JSON.parse(payload) as Record<string, unknown>;
+        if (event.type === 'payment_review_needed') {
+          const data = event.data as Record<string, unknown> | undefined;
+          if (
+            !data ||
+            ![
+              'transferPaymentId',
+              'conversationId',
+              'contactId',
+              'proofMessageId',
+            ].every((key) => typeof data[key] === 'string')
+          )
+            return;
+          this.customerMessages.next({ type: 'payment_review_needed', data });
+        } else if (
+          typeof event.messageId === 'string' &&
+          typeof event.conversationId === 'string'
+        ) {
+          this.emitLocally(event as CustomerMessageEvent);
+        }
       } catch {
         this.logger.warn('Se descartó un evento Redis inválido del CRM');
       }
@@ -92,10 +116,21 @@ export class ConversationEventsService
   }
 
   async publishCustomerMessage(event: CustomerMessageEvent): Promise<void> {
+    await this.publish(event, () => this.emitLocally(event));
+  }
+
+  async publishPaymentReviewNeeded(
+    event: PaymentReviewNeededEvent,
+  ): Promise<void> {
+    const message = { type: 'payment_review_needed', data: event };
+    await this.publish(message, () => this.customerMessages.next(message));
+  }
+
+  private async publish(event: unknown, emit: () => void): Promise<void> {
     if (this.publisher?.status === 'ready') {
       try {
         await this.publisher.publish(this.channel, JSON.stringify(event));
-        if (!this.subscriberReady) this.emitLocally(event);
+        if (!this.subscriberReady) emit();
         return;
       } catch (error) {
         this.logger.warn(
@@ -103,7 +138,7 @@ export class ConversationEventsService
         );
       }
     }
-    this.emitLocally(event);
+    emit();
   }
 
   private emitLocally(event: CustomerMessageEvent): void {

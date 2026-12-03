@@ -29,4 +29,21 @@ describe('ConversationEventsService', () => {
     });
     subscription.unsubscribe();
   });
+
+  it('publica revisión de pago solo con IDs en el stream CRM', async () => {
+    const service = new ConversationEventsService();
+    const received: unknown[] = [];
+    const subscription = service
+      .stream()
+      .subscribe((event) => received.push(event));
+    const data = {
+      transferPaymentId: 'transfer-1',
+      conversationId: 'conversation-1',
+      contactId: 'contact-1',
+      proofMessageId: 'proof-1',
+    };
+    await service.publishPaymentReviewNeeded(data);
+    expect(received[1]).toEqual({ type: 'payment_review_needed', data });
+    subscription.unsubscribe();
+  });
 });
