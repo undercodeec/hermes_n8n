@@ -29,6 +29,9 @@ import {
 
 const CLAIM_LEASE_MS = 60_000;
 const RECOVERY_INTERVAL_MS = 15_000;
+const DECISION_RECOVERY_DELAY_MS = 60_000;
+const DECISION_RECOVERY_LIMIT = 10;
+const DECISION_MAX_ATTEMPTS = 3;
 const OPEN_HANDOFF_STATUSES: HandoffStatus[] = [
   HandoffStatus.PENDING,
   HandoffStatus.ASSIGNED,
@@ -66,6 +69,7 @@ export class AutomatedDeliveryService
 {
   private readonly logger = new Logger(AutomatedDeliveryService.name);
   private recoveryTimer?: NodeJS.Timeout;
+  private decisionRecoveryRunning = false;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -299,9 +303,13 @@ export class AutomatedDeliveryService
 
   private async deliverLockedBatch(
     sourceMessageId: string,
+    onlyOperationId?: string,
   ): Promise<AutomatedDeliveryBatchResult> {
     const operations = await this.prisma.automatedDelivery.findMany({
-      where: { sourceMessageId },
+      where: {
+        sourceMessageId,
+        ...(onlyOperationId ? { id: onlyOperationId } : {}),
+      },
       orderBy: { partIndex: 'asc' },
     });
     if (!operations.length) {
@@ -446,12 +454,65 @@ export class AutomatedDeliveryService
     return result.count;
   }
 
+  /** Recover only aged transfer decisions, never the proof ack or other batches. */
+  async recoverPreparedTransferDecisions(now = new Date()): Promise<void> {
+    if (this.decisionRecoveryRunning) return;
+    this.decisionRecoveryRunning = true;
+    try {
+      const cutoff = new Date(now.getTime() - DECISION_RECOVERY_DELAY_MS);
+      const where: Prisma.AutomatedDeliveryWhereInput = {
+        status: AutomatedDeliveryStatus.PREPARED,
+        deliveryKind: 'SYSTEM_NOTICE',
+        partIndex: 1,
+        metadata: { path: ['action'], equals: 'TRANSFER_DECISION' },
+        updatedAt: { lt: cutoff },
+        attempts: { lt: DECISION_MAX_ATTEMPTS },
+      };
+      const rows = await this.prisma.automatedDelivery.findMany({
+        where,
+        orderBy: { updatedAt: 'asc' },
+        take: DECISION_RECOVERY_LIMIT,
+        select: { id: true, sourceMessageId: true, conversationId: true },
+      });
+      for (const row of rows) {
+        try {
+          await this.prisma.$transaction(
+            async (tx) => {
+              const lock = await tx.$queryRaw<Array<{ acquired: boolean }>>`
+              SELECT pg_try_advisory_xact_lock(hashtext(${row.conversationId})) AS acquired`;
+              if (!lock[0]?.acquired) return;
+              const eligible = await tx.automatedDelivery.findMany({
+                where: { ...where, id: row.id },
+                take: 1,
+                select: { id: true },
+              });
+              if (eligible.length)
+                await this.deliverLockedBatch(row.sourceMessageId, row.id);
+            },
+            { timeout: 360_000 },
+          );
+        } catch (error: unknown) {
+          this.logger.error(
+            `No se pudo recuperar una decisión de transferencia: ${this.safeError(error)}`,
+          );
+        }
+      }
+    } finally {
+      this.decisionRecoveryRunning = false;
+    }
+  }
+
   async onApplicationBootstrap(): Promise<void> {
     await this.recoverExpiredClaims();
     this.recoveryTimer = setInterval(() => {
       void this.recoverExpiredClaims().catch((error: unknown) => {
         this.logger.error(
           `No se pudieron recuperar claims vencidos: ${this.safeError(error)}`,
+        );
+      });
+      void this.recoverPreparedTransferDecisions().catch((error: unknown) => {
+        this.logger.error(
+          `No se pudieron buscar decisiones pendientes: ${this.safeError(error)}`,
         );
       });
     }, RECOVERY_INTERVAL_MS);

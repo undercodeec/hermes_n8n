@@ -32,10 +32,13 @@ class DeliveryStore {
   private matches(row: Row, where: Row): boolean {
     return Object.entries(where).every(([key, expected]) => {
       if (expected && typeof expected === 'object' && 'lt' in expected) {
-        return row[key] && row[key] < expected.lt;
+        return row[key] != null && row[key] < expected.lt;
       }
       if (expected && typeof expected === 'object' && 'in' in expected) {
         return expected.in.includes(row[key]);
+      }
+      if (expected && typeof expected === 'object' && 'path' in expected) {
+        return row[key]?.[expected.path[0]] === expected.equals;
       }
       return row[key] === expected;
     });
@@ -71,10 +74,11 @@ class DeliveryStore {
         this.rows.push(row);
         return row;
       }),
-      findMany: jest.fn(async ({ where }: Row) =>
+      findMany: jest.fn(async ({ where, take }: Row) =>
         this.rows
           .filter((row) => this.matches(row, where || {}))
-          .sort((a, b) => a.partIndex - b.partIndex),
+          .sort((a, b) => a.partIndex - b.partIndex)
+          .slice(0, take),
       ),
       findUnique: jest.fn(async ({ where }: Row) =>
         this.rows.find((row) =>
@@ -114,6 +118,7 @@ class DeliveryStore {
       }),
     },
     $executeRaw: jest.fn(async () => undefined),
+    $queryRaw: jest.fn(async () => [{ acquired: true }]),
     $transaction: jest.fn(
       async (callback: (tx: Row) => unknown): Promise<unknown> => {
         if (this.failNextClaimTransaction && this.rows.length > 0) {
@@ -238,6 +243,65 @@ describe('AutomatedDeliveryService', () => {
   });
 
   afterEach(() => service.onModuleDestroy());
+
+  it('recovers only aged prepared decisions, without dispatching the proof ack or ambiguous rows', async () => {
+    const old = new Date(Date.now() - 120_000);
+    const decision = (id: string, overrides: Row = {}) =>
+      preparedRow({
+        id,
+        operationKey: id,
+        deliveryKind: 'SYSTEM_NOTICE',
+        sender: 'SYSTEM',
+        partIndex: 1,
+        metadata: { action: 'TRANSFER_DECISION' },
+        updatedAt: old,
+        ...overrides,
+      });
+    store.rows.push(
+      preparedRow({
+        id: 'ack',
+        deliveryKind: 'SYSTEM_NOTICE',
+        sender: 'SYSTEM',
+        updatedAt: old,
+      }),
+    );
+    store.rows.push(decision('decision'));
+    store.rows.push(decision('ambiguous', { status: 'AMBIGUOUS' }));
+    store.rows.push(decision('fresh', { updatedAt: new Date() }));
+    store.rows.push(decision('other', { metadata: { action: 'OTHER' } }));
+    store.rows.push(decision('exhausted', { attempts: 3 }));
+    await service.recoverPreparedTransferDecisions();
+    await service.recoverPreparedTransferDecisions();
+    expect(store.rows.map((row) => row.status)).toEqual([
+      'PREPARED',
+      'CONFIRMED',
+      'AMBIGUOUS',
+      'PREPARED',
+      'PREPARED',
+      'PREPARED',
+    ]);
+    expect(meta.sendTextMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('rechecks eligibility during recovery and skips busy conversations', async () => {
+    store.rows.push(
+      preparedRow({
+        id: 'decision',
+        deliveryKind: 'SYSTEM_NOTICE',
+        sender: 'SYSTEM',
+        partIndex: 1,
+        metadata: { action: 'TRANSFER_DECISION' },
+        updatedAt: new Date(Date.now() - 120_000),
+      }),
+    );
+    store.prisma.$queryRaw.mockResolvedValueOnce([{ acquired: false }]);
+    await service.recoverPreparedTransferDecisions();
+    expect(store.rows[0].status).toBe('PREPARED');
+    store.contact.marketingConsentStatus = 'OPTED_OUT';
+    await service.recoverPreparedTransferDecisions();
+    expect(store.rows[0].reasonCode).toBe('CONTACT_OPTED_OUT');
+    expect(meta.sendTextMessage).not.toHaveBeenCalled();
+  });
 
   it('permits a separate decision after a suppressed proof ack, but rechecks handoff and opt-out', async () => {
     const notice = {
