@@ -322,9 +322,27 @@ export class AutomatedDeliveryService
       (row) => row.status === AutomatedDeliveryStatus.CONFIRMED,
     ).length;
 
+    // A proof acknowledgement can be terminal (e.g. suppressed during a handoff).
+    // A later human decision is a distinct notice, not a continuation of that ack.
+    // Still claim it normally: opt-out, handoff and window checks
+    // must run again; never retry a terminal decision row itself.
+    const decision = operations.some(
+      (row) =>
+        row.metadata &&
+        typeof row.metadata === 'object' &&
+        !Array.isArray(row.metadata) &&
+        row.metadata.action === 'TRANSFER_DECISION' &&
+        row.partIndex === 1,
+    );
     for (const operation of operations) {
       if (operation.status === AutomatedDeliveryStatus.CONFIRMED) continue;
       if (TERMINAL_STATUSES.includes(operation.status)) {
+        if (
+          decision &&
+          operation.partIndex === 0 &&
+          operation.deliveryKind === 'SYSTEM_NOTICE'
+        )
+          continue;
         return {
           handled: true,
           confirmed,
@@ -650,6 +668,11 @@ export class AutomatedDeliveryService
       return 'DELIVERY_CONTEXT_MISSING';
     }
     const metadata = current.metadata;
+    const isPaymentDecision =
+      metadata &&
+      typeof metadata === 'object' &&
+      !Array.isArray(metadata) &&
+      metadata.action === 'TRANSFER_DECISION';
     const conversationTurnId =
       metadata && typeof metadata === 'object' && !Array.isArray(metadata)
         ? metadata.conversationTurnId
@@ -670,6 +693,7 @@ export class AutomatedDeliveryService
     const sourceAt = this.providerTimestamp(sourceMessage);
     const latestAt = this.providerTimestamp(latestInbound);
     if (
+      !isPaymentDecision &&
       latestInbound.id !== sourceMessage.id &&
       latestAt.getTime() > sourceAt.getTime()
     ) {

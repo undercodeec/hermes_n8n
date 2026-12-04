@@ -239,6 +239,96 @@ describe('AutomatedDeliveryService', () => {
 
   afterEach(() => service.onModuleDestroy());
 
+  it('permits a separate decision after a suppressed proof ack, but rechecks handoff and opt-out', async () => {
+    const notice = {
+      ...batch('Comprobante recibido'),
+      deliveryKind: 'SYSTEM_NOTICE' as const,
+      sender: 'SYSTEM' as const,
+    };
+    store.handoff = { id: 'handoff-1' };
+    await service.prepareBatch(notice);
+    await service.deliverPreparedBatch('inbound-1');
+    expect(store.rows[0].status).toBe('SUPPRESSED');
+    store.handoff = null;
+    store.contact.marketingConsentStatus = 'OPTED_OUT';
+    await service.prepareBatch({
+      ...notice,
+      parts: [
+        {
+          partIndex: 1,
+          content: 'Decisión humana',
+          metadata: {
+            action: 'TRANSFER_DECISION',
+            transferPaymentId: 'transfer-1',
+          },
+        },
+      ],
+    });
+    await service.deliverPreparedBatch('inbound-1');
+    expect(store.rows[1].status).toBe('SUPPRESSED');
+    expect(store.rows[1].reasonCode).toBe('CONTACT_OPTED_OUT');
+    expect(meta.sendTextMessage).not.toHaveBeenCalled();
+  });
+
+  it('dispatches a distinct decision after a terminal proof ack when still eligible', async () => {
+    const notice = {
+      ...batch('Comprobante recibido'),
+      deliveryKind: 'SYSTEM_NOTICE' as const,
+      sender: 'SYSTEM' as const,
+    };
+    await service.prepareBatch(notice);
+    store.rows[0].status = 'SUPPRESSED';
+    await service.prepareBatch({
+      ...notice,
+      parts: [
+        {
+          partIndex: 1,
+          content: 'Decisión humana',
+          metadata: {
+            action: 'TRANSFER_DECISION',
+            transferPaymentId: 'transfer-1',
+          },
+        },
+      ],
+    });
+    await service.deliverPreparedBatch('inbound-1');
+    expect(store.rows[1].status).toBe('CONFIRMED');
+    await service.deliverPreparedBatch('inbound-1');
+    expect(meta.sendTextMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('notifies a human decision even after a later customer question, without reviving the old receipt', async () => {
+    const notice = {
+      ...batch('Comprobante recibido'),
+      deliveryKind: 'SYSTEM_NOTICE' as const,
+      sender: 'SYSTEM' as const,
+    };
+    await service.prepareBatch(notice);
+    store.rows[0].status = 'SUPPRESSED';
+    store.latestInbound = {
+      ...store.source,
+      id: 'later-question',
+      createdAt: new Date(store.source.createdAt.getTime() + 1000),
+    };
+    await service.prepareBatch({
+      ...notice,
+      parts: [
+        {
+          partIndex: 1,
+          content: 'Pago aprobado por el equipo',
+          metadata: {
+            action: 'TRANSFER_DECISION',
+            transferPaymentId: 'transfer-1',
+          },
+        },
+      ],
+    });
+    await service.deliverPreparedBatch('inbound-1');
+    expect(store.rows[0].status).toBe('SUPPRESSED');
+    expect(store.rows[1].status).toBe('CONFIRMED');
+    expect(meta.sendTextMessage).toHaveBeenCalledTimes(1);
+  });
+
   it('prepares every multipart operation before the first Meta call', async () => {
     const pendingAtFirstSend: number[] = [];
     meta.sendTextMessage.mockImplementation(async () => {

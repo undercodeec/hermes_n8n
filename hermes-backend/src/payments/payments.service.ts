@@ -21,6 +21,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { LeadsService } from '../leads/leads.service';
 import { AutomatedDeliveryService } from '../automated-deliveries/automated-delivery.service';
+import { ConversationEventsService } from '../conversations/conversation-events.service';
 import { BankAccountDto, UpdateBankAccountDto } from './dto/bank-account.dto';
 import {
   ApproveTransferDto,
@@ -59,6 +60,7 @@ export class PaymentsService {
     private readonly policy: TransferIntentPolicy,
     private readonly deliveries: AutomatedDeliveryService,
     private readonly leads: LeadsService,
+    private readonly events: ConversationEventsService,
   ) {}
 
   private enabled() {
@@ -122,6 +124,44 @@ export class PaymentsService {
     const safe = { ...transfer };
     delete (safe as Partial<T>).bankAccountSnapshot;
     return safe;
+  }
+
+  private async transferWithNotice<
+    T extends {
+      bankAccountSnapshot: unknown;
+      id: string;
+      sourceMessageId: string;
+      proofMessages?: { messageId: string }[];
+    },
+  >(transfer: T) {
+    const sourceMessageId =
+      transfer.proofMessages?.at(-1)?.messageId || transfer.sourceMessageId;
+    const notice = await this.prisma.automatedDelivery.findUnique({
+      where: { operationKey: `${sourceMessageId}:SYSTEM_NOTICE:1` },
+      select: {
+        status: true,
+        reasonCode: true,
+        confirmedAt: true,
+        outboundMessageId: true,
+        metadata: true,
+      },
+    });
+    const metadata = notice?.metadata;
+    const decisionNotice =
+      notice &&
+      metadata &&
+      typeof metadata === 'object' &&
+      !Array.isArray(metadata) &&
+      metadata.action === 'TRANSFER_DECISION' &&
+      metadata.transferPaymentId === transfer.id
+        ? {
+            status: notice.status,
+            reasonCode: notice.reasonCode,
+            confirmedAt: notice.confirmedAt,
+            outboundMessageId: notice.outboundMessageId,
+          }
+        : null;
+    return { ...this.safeTransfer(transfer), decisionNotice };
   }
 
   async listAccounts() {
@@ -204,7 +244,7 @@ export class PaymentsService {
       },
     });
     if (!transfer) return null;
-    return this.safeTransfer(transfer);
+    return this.transferWithNotice(transfer);
   }
 
   async getTransfer(id: string) {
@@ -219,7 +259,7 @@ export class PaymentsService {
     });
     if (!transfer) throw new NotFoundException('Transferencia no encontrada');
     // The snapshot contains account data and must not be returned in a general read.
-    return this.safeTransfer(transfer);
+    return this.transferWithNotice(transfer);
   }
 
   async maybeSendInstructions(params: {
@@ -255,7 +295,23 @@ export class PaymentsService {
     });
     if (!decision.approved || !account) return false;
     const existing = await this.prisma.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${params.conversationId}))`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${params.contactId}))`;
+      const currentLead = await tx.lead.findUnique({ where: { id: lead.id } });
+      const approved = await tx.transferPayment.count({
+        where: { leadId: lead.id, status: TransferPaymentStatus.APPROVED },
+      });
+      if (
+        !currentLead ||
+        currentLead.contactId !== params.contactId ||
+        currentLead.conversationId !== params.conversationId ||
+        !REQUEST_STAGES.includes(currentLead.stage) ||
+        approved > 0 ||
+        Number(currentLead.proposalValue || 0) !== amount ||
+        (currentLead.commercialCurrency || 'USD') !== currency ||
+        currentLead.serviceRequested !== lead.serviceRequested ||
+        currentLead.productOfInterest !== lead.productOfInterest
+      )
+        return null;
       const open = await tx.transferPayment.findFirst({
         where: {
           conversationId: params.conversationId,
@@ -301,6 +357,7 @@ export class PaymentsService {
       });
       return transfer;
     });
+    if (!existing) return false;
     const deliverySourceId =
       existing.status === TransferPaymentStatus.INSTRUCTIONS_PREPARED
         ? existing.sourceMessageId
@@ -386,11 +443,16 @@ export class PaymentsService {
       .toLocaleLowerCase('es')
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '');
-    if (
-      !/(comprobante|transferencia|pago)/.test(text) ||
-      !/(recib|aprob|valid|confirm|estado)/.test(text)
-    )
-      return false;
+    const subject = /\b(comprobante|transferencia|pago)\b/.test(text);
+    const statusIntent =
+      /\b(recibieron|recibiste|aprobado|aprobaron|aprobar|validaron|validado|confirmado|confirmaron|estado)\b/.test(
+        text,
+      );
+    const shortApprovalQuestion =
+      /^(?:ya\s+)?(?:me\s+|lo\s+)?(?:aprobaron(?:\s+ya)?|validaron|confirmaron|esta\s+aprobado|fue\s+aprobado)\s*[?.!]*\s*$/.test(
+        text.trim().replace(/^[¿¡]\s*/, ''),
+      );
+    if (!(subject && statusIntent) && !shortApprovalQuestion) return false;
     const payment = await this.prisma.transferPayment.findFirst({
       where: {
         conversationId: params.conversationId,
@@ -466,8 +528,8 @@ export class PaymentsService {
       !['image/jpeg', 'image/png'].includes(String(declaredMime))
     )
       return false;
-    const transfer = await this.prisma.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${message.conversationId}))`;
+    const result = await this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${message.contactId}))`;
       const payment = await tx.transferPayment.findFirst({
         where: {
           conversationId: message.conversationId,
@@ -480,7 +542,7 @@ export class PaymentsService {
       const recorded = await tx.transferPaymentProofMessage.findUnique({
         where: { messageId },
       });
-      if (recorded) return payment;
+      if (recorded) return { payment, newlyRecorded: false };
       await tx.transferPaymentProofMessage.upsert({
         where: { messageId },
         create: { messageId, transferPaymentId: payment.id },
@@ -540,9 +602,9 @@ export class PaymentsService {
           changes: { messageId },
         },
       });
-      return payment;
+      return { payment, newlyRecorded: true };
     });
-    if (!transfer) {
+    if (!result) {
       // A recovery can arrive after the transfer left the open statuses.
       // Its proof still owns this inbound message, so do not route it to AI.
       const recorded = await this.prisma.transferPaymentProofMessage.findUnique(
@@ -552,6 +614,19 @@ export class PaymentsService {
         },
       );
       if (!recorded) return false;
+    } else if (result.newlyRecorded) {
+      try {
+        await this.events.publishPaymentReviewNeeded({
+          transferPaymentId: result.payment.id,
+          conversationId: message.conversationId,
+          contactId: message.contactId,
+          proofMessageId: messageId,
+        });
+      } catch (error) {
+        this.logger.warn(
+          `No se pudo notificar revisión de transferencia ${result.payment.id}: ${error instanceof Error ? error.message : 'unknown'}`,
+        );
+      }
     }
     await this.deliveries.prepareBatch({
       deliveryKind: 'SYSTEM_NOTICE',
@@ -575,9 +650,13 @@ export class PaymentsService {
 
   async startReview(id: string, userId: string) {
     return this.prisma.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${id}))`;
+      const identity = await tx.transferPayment.findUnique({ where: { id } });
+      if (!identity) throw new NotFoundException('Transferencia no encontrada');
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${identity.contactId}))`;
       const transfer = await tx.transferPayment.findUnique({ where: { id } });
       if (!transfer) throw new NotFoundException('Transferencia no encontrada');
+      if (transfer.contactId !== identity.contactId)
+        throw new ConflictException('Contacto de transferencia cambió');
       if (!REVIEW_STATUSES.includes(transfer.status))
         throw new ConflictException('Transferencia no pendiente de revisión');
       const updated = await tx.transferPayment.update({
@@ -611,9 +690,13 @@ export class PaymentsService {
     if (!dto.contractReference?.trim())
       throw new BadRequestException('Referencia de contrato obligatoria');
     const updated = await this.prisma.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${id}))`;
+      const identity = await tx.transferPayment.findUnique({ where: { id } });
+      if (!identity) throw new NotFoundException('Transferencia no encontrada');
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${identity.contactId}))`;
       const payment = await tx.transferPayment.findUnique({ where: { id } });
       if (!payment) throw new NotFoundException('Transferencia no encontrada');
+      if (payment.contactId !== identity.contactId)
+        throw new ConflictException('Contacto de transferencia cambió');
       if (
         payment.status !== dto.expectedStatus ||
         !REVIEW_STATUSES.includes(payment.status)
@@ -681,16 +764,20 @@ export class PaymentsService {
       updated,
       'Tu transferencia fue confirmada por nuestro equipo. Gracias por confiar en nosotros.',
     );
-    return this.safeTransfer(updated);
+    return this.getTransfer(updated.id);
   }
 
   async reject(id: string, dto: RejectTransferDto, userId: string) {
     if (!dto.reviewNote?.trim())
       throw new BadRequestException('Motivo obligatorio');
     const updated = await this.prisma.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${id}))`;
+      const identity = await tx.transferPayment.findUnique({ where: { id } });
+      if (!identity) throw new NotFoundException('Transferencia no encontrada');
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${identity.contactId}))`;
       const payment = await tx.transferPayment.findUnique({ where: { id } });
       if (!payment) throw new NotFoundException('Transferencia no encontrada');
+      if (payment.contactId !== identity.contactId)
+        throw new ConflictException('Contacto de transferencia cambió');
       if (
         payment.status !== dto.expectedStatus ||
         !REVIEW_STATUSES.includes(payment.status)
@@ -732,7 +819,7 @@ export class PaymentsService {
       updated,
       'No pudimos validar el comprobante enviado. Un asesor revisará contigo el motivo y los siguientes pasos.',
     );
-    return this.safeTransfer(updated);
+    return this.getTransfer(updated.id);
   }
 
   private async sendDecisionNotice(
