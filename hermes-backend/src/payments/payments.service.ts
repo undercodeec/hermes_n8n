@@ -240,7 +240,7 @@ export class PaymentsService {
       orderBy: { createdAt: 'desc' },
       include: {
         proofMessages: {
-          orderBy: { receivedAt: 'asc' },
+          orderBy: [{ receivedAt: 'asc' }, { messageId: 'asc' }],
           select: { messageId: true, receivedAt: true },
         },
       },
@@ -254,7 +254,7 @@ export class PaymentsService {
       where: { id },
       include: {
         proofMessages: {
-          orderBy: { receivedAt: 'asc' },
+          orderBy: [{ receivedAt: 'asc' }, { messageId: 'asc' }],
           select: { messageId: true, receivedAt: true },
         },
       },
@@ -868,7 +868,7 @@ export class PaymentsService {
   ) {
     const latestProof = await tx.transferPaymentProofMessage.findFirst({
       where: { transferPaymentId: payment.id },
-      orderBy: { receivedAt: 'desc' },
+      orderBy: [{ receivedAt: 'desc' }, { messageId: 'desc' }],
       select: { messageId: true },
     });
     const sourceMessageId = latestProof?.messageId || payment.sourceMessageId;

@@ -268,6 +268,39 @@ describe('PaymentsService', () => {
     );
   });
 
+  it('desempata comprobantes con igual fecha consistentemente al leer el aviso', async () => {
+    const receivedAt = new Date('2026-01-01T00:00:00Z');
+    const payment = {
+      ...transfer,
+      proofMessages: [
+        { messageId: 'proof-a', receivedAt },
+        { messageId: 'proof-z', receivedAt },
+      ],
+    };
+    (prisma.transferPayment.findUnique as jest.Mock).mockResolvedValue(payment);
+    (prisma.transferPayment.findFirst as jest.Mock).mockResolvedValue(payment);
+    (prisma.automatedDelivery.findUnique as jest.Mock).mockResolvedValue(null);
+
+    await service.getTransfer(transfer.id);
+    await service.byConversation(transfer.conversationId);
+    const proofQuery = {
+      orderBy: [{ receivedAt: 'asc' }, { messageId: 'asc' }],
+      select: { messageId: true, receivedAt: true },
+    };
+    expect(prisma.transferPayment.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ include: { proofMessages: proofQuery } }),
+    );
+    expect(prisma.transferPayment.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ include: { proofMessages: proofQuery } }),
+    );
+    expect(prisma.automatedDelivery.findUnique).toHaveBeenCalledTimes(2);
+    expect(prisma.automatedDelivery.findUnique).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: { operationKey: 'proof-z:SYSTEM_NOTICE:1' },
+      }),
+    );
+  });
+
   it('recognizes a previously recorded proof after the transfer leaves open statuses', async () => {
     tx.transferPayment.findFirst.mockResolvedValue(null);
     (
@@ -369,6 +402,11 @@ describe('PaymentsService', () => {
       { expectedStatus: payment.status, reviewNote: 'motivo' },
       'admin',
     );
+    expect(tx.transferPaymentProofMessage.findFirst).toHaveBeenCalledWith({
+      where: { transferPaymentId: transfer.id },
+      orderBy: [{ receivedAt: 'desc' }, { messageId: 'desc' }],
+      select: { messageId: true },
+    });
     expect(tx.automatedDelivery.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
