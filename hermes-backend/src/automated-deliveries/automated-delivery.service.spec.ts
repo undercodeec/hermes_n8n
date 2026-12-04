@@ -31,8 +31,13 @@ class DeliveryStore {
 
   private matches(row: Row, where: Row): boolean {
     return Object.entries(where).every(([key, expected]) => {
+      if (key === 'OR')
+        return expected.some((part: Row) => this.matches(row, part));
       if (expected && typeof expected === 'object' && 'lt' in expected) {
         return row[key] != null && row[key] < expected.lt;
+      }
+      if (expected && typeof expected === 'object' && 'gt' in expected) {
+        return row[key] != null && row[key] > expected.gt;
       }
       if (expected && typeof expected === 'object' && 'in' in expected) {
         return expected.in.includes(row[key]);
@@ -40,7 +45,9 @@ class DeliveryStore {
       if (expected && typeof expected === 'object' && 'path' in expected) {
         return row[key]?.[expected.path[0]] === expected.equals;
       }
-      return row[key] === expected;
+      return expected instanceof Date && row[key] instanceof Date
+        ? row[key].getTime() === expected.getTime()
+        : row[key] === expected;
     });
   }
 
@@ -74,10 +81,15 @@ class DeliveryStore {
         this.rows.push(row);
         return row;
       }),
-      findMany: jest.fn(async ({ where, take }: Row) =>
+      findMany: jest.fn(async ({ where, take, orderBy }: Row) =>
         this.rows
           .filter((row) => this.matches(row, where || {}))
-          .sort((a, b) => a.partIndex - b.partIndex)
+          .sort((a, b) =>
+            Array.isArray(orderBy)
+              ? a.updatedAt.getTime() - b.updatedAt.getTime() ||
+                a.id.localeCompare(b.id)
+              : a.partIndex - b.partIndex,
+          )
           .slice(0, take),
       ),
       findUnique: jest.fn(async ({ where }: Row) =>
@@ -278,9 +290,35 @@ describe('AutomatedDeliveryService', () => {
       'AMBIGUOUS',
       'PREPARED',
       'PREPARED',
-      'PREPARED',
+      'REJECTED',
     ]);
+    expect(store.rows[5].reasonCode).toBe('TRANSFER_DECISION_RETRY_EXHAUSTED');
     expect(meta.sendTextMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('advances past a full page of busy locks and wraps to retry them', async () => {
+    const old = new Date(Date.now() - 120_000);
+    for (let i = 0; i < 11; i++) {
+      store.rows.push(
+        preparedRow({
+          id: `decision-${String(i).padStart(2, '0')}`,
+          operationKey: `decision-${i}`,
+          deliveryKind: 'SYSTEM_NOTICE',
+          sender: 'SYSTEM',
+          partIndex: 1,
+          metadata: { action: 'TRANSFER_DECISION' },
+          updatedAt: old,
+        }),
+      );
+    }
+    for (let i = 0; i < 10; i++)
+      store.prisma.$queryRaw.mockResolvedValueOnce([{ acquired: false }]);
+    await service.recoverPreparedTransferDecisions();
+    expect(meta.sendTextMessage).not.toHaveBeenCalled();
+    await service.recoverPreparedTransferDecisions();
+    expect(store.rows[10].status).toBe('CONFIRMED');
+    await service.recoverPreparedTransferDecisions();
+    expect(store.rows[0].status).toBe('CONFIRMED');
   });
 
   it('rechecks eligibility during recovery and skips busy conversations', async () => {

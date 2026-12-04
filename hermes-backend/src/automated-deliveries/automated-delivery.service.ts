@@ -70,6 +70,7 @@ export class AutomatedDeliveryService
   private readonly logger = new Logger(AutomatedDeliveryService.name);
   private recoveryTimer?: NodeJS.Timeout;
   private decisionRecoveryRunning = false;
+  private decisionRecoveryCursor?: { updatedAt: Date; id: string };
 
   constructor(
     private readonly prisma: PrismaService,
@@ -466,14 +467,32 @@ export class AutomatedDeliveryService
         partIndex: 1,
         metadata: { path: ['action'], equals: 'TRANSFER_DECISION' },
         updatedAt: { lt: cutoff },
-        attempts: { lt: DECISION_MAX_ATTEMPTS },
       };
+      const cursor = this.decisionRecoveryCursor;
       const rows = await this.prisma.automatedDelivery.findMany({
-        where,
-        orderBy: { updatedAt: 'asc' },
+        where: cursor
+          ? {
+              ...where,
+              OR: [
+                { updatedAt: { gt: cursor.updatedAt } },
+                { updatedAt: cursor.updatedAt, id: { gt: cursor.id } },
+              ],
+            }
+          : where,
+        orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }],
         take: DECISION_RECOVERY_LIMIT,
-        select: { id: true, sourceMessageId: true, conversationId: true },
+        select: {
+          id: true,
+          sourceMessageId: true,
+          conversationId: true,
+          updatedAt: true,
+        },
       });
+      const last = rows[rows.length - 1];
+      this.decisionRecoveryCursor =
+        rows.length === DECISION_RECOVERY_LIMIT
+          ? { id: last.id, updatedAt: last.updatedAt }
+          : undefined;
       for (const row of rows) {
         try {
           await this.prisma.$transaction(
@@ -550,6 +569,34 @@ export class AutomatedDeliveryService
             (current.status === AutomatedDeliveryStatus.DISPATCHING
               ? 'DELIVERY_IN_PROGRESS'
               : current.status),
+        };
+      }
+
+      const metadata = current.metadata;
+      if (
+        current.deliveryKind === 'SYSTEM_NOTICE' &&
+        current.partIndex === 1 &&
+        metadata &&
+        typeof metadata === 'object' &&
+        !Array.isArray(metadata) &&
+        metadata.action === 'TRANSFER_DECISION' &&
+        current.attempts >= DECISION_MAX_ATTEMPTS
+      ) {
+        await tx.automatedDelivery.updateMany({
+          where: {
+            id: current.id,
+            status: AutomatedDeliveryStatus.PREPARED,
+            claimToken: null,
+          },
+          data: {
+            status: AutomatedDeliveryStatus.REJECTED,
+            reasonCode: 'TRANSFER_DECISION_RETRY_EXHAUSTED',
+          },
+        });
+        return {
+          claimed: false,
+          terminal: true,
+          reasonCode: 'TRANSFER_DECISION_RETRY_EXHAUSTED',
         };
       }
 
