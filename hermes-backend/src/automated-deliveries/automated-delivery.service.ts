@@ -86,26 +86,34 @@ export class AutomatedDeliveryService
       if (canaryClaim) {
         await this.assertCanaryClaim(tx, canaryClaim, input.sourceMessageId);
       }
-      for (const part of input.parts) {
-        const operationKey = `${input.sourceMessageId}:${input.deliveryKind}:${part.partIndex}`;
-        await tx.automatedDelivery.upsert({
-          where: { operationKey },
-          create: {
-            operationKey,
-            deliveryKind: input.deliveryKind,
-            partIndex: part.partIndex,
-            conversationId: input.conversationId,
-            contactId: input.contactId,
-            sourceMessageId: input.sourceMessageId,
-            sender: input.sender,
-            content: part.content,
-            allowHandedOff: input.allowHandedOff,
-            metadata: part.metadata as Prisma.InputJsonValue | undefined,
-          },
-          update: {},
-        });
-      }
+      await this.prepareBatchInTransaction(tx, input);
     });
+  }
+
+  /** Prepare operations atomically with the business state that requires them. */
+  async prepareBatchInTransaction(
+    tx: Prisma.TransactionClient,
+    input: PrepareAutomatedDeliveryBatch,
+  ): Promise<void> {
+    for (const part of input.parts) {
+      const operationKey = `${input.sourceMessageId}:${input.deliveryKind}:${part.partIndex}`;
+      await tx.automatedDelivery.upsert({
+        where: { operationKey },
+        create: {
+          operationKey,
+          deliveryKind: input.deliveryKind,
+          partIndex: part.partIndex,
+          conversationId: input.conversationId,
+          contactId: input.contactId,
+          sourceMessageId: input.sourceMessageId,
+          sender: input.sender,
+          content: part.content,
+          allowHandedOff: input.allowHandedOff,
+          metadata: part.metadata as Prisma.InputJsonValue | undefined,
+        },
+        update: {},
+      });
+    }
   }
 
   /** Persist an inference stopped after generation without creating a dispatchable reply. */

@@ -66,6 +66,7 @@ describe('PaymentsService', () => {
     transferPaymentProofMessage: {
       findUnique: jest.fn(),
       findFirst: jest.fn(),
+      findMany: jest.fn().mockResolvedValue([]),
       upsert: jest.fn(),
     },
     lead: { findUnique: jest.fn(), update: jest.fn() },
@@ -76,6 +77,9 @@ describe('PaymentsService', () => {
       updateMany: jest.fn(),
     },
     auditLog: { create: jest.fn() },
+    automatedDelivery: {
+      updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+    },
   };
   const prisma = {
     message: { findUnique: jest.fn() },
@@ -93,6 +97,7 @@ describe('PaymentsService', () => {
   } as unknown as ConfigService;
   const deliveries = {
     prepareBatch: jest.fn(),
+    prepareBatchInTransaction: jest.fn(),
     deliverPreparedBatch: jest.fn().mockResolvedValue({ confirmed: 1 }),
   } as unknown as AutomatedDeliveryService;
   const leads = { recordWonMilestone: jest.fn() } as unknown as LeadsService;
@@ -135,7 +140,7 @@ describe('PaymentsService', () => {
       where: { id: transfer.leadId },
       data: { stage: LeadStage.PAYMENT_REVIEW },
     });
-    expect(deliveries.prepareBatch).toHaveBeenCalledTimes(1);
+    expect(deliveries.prepareBatchInTransaction).toHaveBeenCalledTimes(1);
     expect(events.publishPaymentReviewNeeded).toHaveBeenCalledWith({
       transferPaymentId: transfer.id,
       conversationId: message.conversationId,
@@ -147,6 +152,7 @@ describe('PaymentsService', () => {
   it('no duplica tarea ni auditoría al repetir el webhook', async () => {
     tx.transferPaymentProofMessage.findUnique.mockResolvedValue({
       messageId: message.id,
+      transferPaymentId: transfer.id,
     });
     expect(await service.detectProof(message.id)).toBe(true);
     expect(tx.transferPaymentProofMessage.upsert).not.toHaveBeenCalled();
@@ -270,7 +276,8 @@ describe('PaymentsService', () => {
       messageId: message.id,
     });
     expect(await service.detectProof(message.id)).toBe(true);
-    expect(deliveries.prepareBatch).toHaveBeenCalledTimes(1);
+    expect(deliveries.prepareBatchInTransaction).not.toHaveBeenCalled();
+    expect(deliveries.deliverPreparedBatch).not.toHaveBeenCalled();
     expect(tx.task.create).not.toHaveBeenCalled();
     expect(tx.auditLog.create).not.toHaveBeenCalled();
   });
@@ -337,6 +344,97 @@ describe('PaymentsService', () => {
     );
   });
 
+  it('prepara la decisión y suprime acuses pendientes dentro de la transacción antes de entregar', async () => {
+    const payment = {
+      ...transfer,
+      status: TransferPaymentStatus.PROOF_RECEIVED,
+    };
+    tx.transferPayment.findUnique.mockResolvedValue(payment);
+    tx.transferPayment.update.mockResolvedValue({
+      ...payment,
+      status: TransferPaymentStatus.REJECTED,
+    });
+    tx.transferPaymentProofMessage.findFirst.mockResolvedValue({
+      messageId: message.id,
+    });
+    tx.transferPaymentProofMessage.findMany.mockResolvedValue([
+      { messageId: message.id },
+    ]);
+    (prisma.transferPayment.findUnique as jest.Mock).mockResolvedValue({
+      ...payment,
+      proofs: [],
+    });
+    await service.reject(
+      transfer.id,
+      { expectedStatus: payment.status, reviewNote: 'motivo' },
+      'admin',
+    );
+    expect(tx.automatedDelivery.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          sourceMessageId: { in: [message.id] },
+          status: 'PREPARED',
+        }),
+        data: expect.objectContaining({
+          status: 'SUPPRESSED',
+          reasonCode: 'TRANSFER_DECIDED',
+        }),
+      }),
+    );
+    expect(deliveries.prepareBatchInTransaction).toHaveBeenCalledWith(
+      tx,
+      expect.objectContaining({
+        sourceMessageId: message.id,
+        allowHandedOff: false,
+        parts: [
+          expect.objectContaining({
+            partIndex: 1,
+            metadata: expect.objectContaining({ action: 'TRANSFER_DECISION' }),
+          }),
+        ],
+      }),
+    );
+    expect(
+      tx.automatedDelivery.updateMany.mock.invocationCallOrder[0],
+    ).toBeLessThan(
+      (deliveries.prepareBatchInTransaction as jest.Mock).mock
+        .invocationCallOrder[0],
+    );
+    expect(
+      (deliveries.prepareBatchInTransaction as jest.Mock).mock
+        .invocationCallOrder[0],
+    ).toBeLessThan(
+      (deliveries.deliverPreparedBatch as jest.Mock).mock
+        .invocationCallOrder[0],
+    );
+  });
+
+  it('propaga fallo de preparación de decisión sin intentar entrega', async () => {
+    const payment = {
+      ...transfer,
+      status: TransferPaymentStatus.PROOF_RECEIVED,
+    };
+    tx.transferPayment.findUnique.mockResolvedValue(payment);
+    tx.transferPayment.update.mockResolvedValue({
+      ...payment,
+      status: TransferPaymentStatus.REJECTED,
+    });
+    tx.transferPaymentProofMessage.findFirst.mockResolvedValue({
+      messageId: message.id,
+    });
+    (deliveries.prepareBatchInTransaction as jest.Mock).mockRejectedValueOnce(
+      new Error('db unavailable'),
+    );
+    await expect(
+      service.reject(
+        transfer.id,
+        { expectedStatus: payment.status, reviewNote: 'motivo' },
+        'admin',
+      ),
+    ).rejects.toThrow('db unavailable');
+    expect(deliveries.deliverPreparedBatch).not.toHaveBeenCalled();
+  });
+
   it.each(['approve', 'reject', 'startReview'] as const)(
     '%s relee el estado después de tomar el mismo bloqueo de contacto',
     async (operation) => {
@@ -371,12 +469,15 @@ describe('PaymentsService', () => {
               )
             : service.startReview(transfer.id, 'admin');
       await expect(request).rejects.toThrow();
-      expect(tx.$executeRaw.mock.calls[0][1]).toBe(transfer.contactId);
+      const lockIndex = operation === 'startReview' ? 0 : 1;
+      if (lockIndex)
+        expect(tx.$executeRaw.mock.calls[0][1]).toBe(transfer.conversationId);
+      expect(tx.$executeRaw.mock.calls[lockIndex][1]).toBe(transfer.contactId);
       expect(tx.transferPayment.findUnique).toHaveBeenCalledTimes(2);
       expect(
         tx.transferPayment.findUnique.mock.invocationCallOrder[0],
       ).toBeLessThan(tx.$executeRaw.mock.invocationCallOrder[0]);
-      expect(tx.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      expect(tx.$executeRaw.mock.invocationCallOrder[lockIndex]).toBeLessThan(
         tx.transferPayment.findUnique.mock.invocationCallOrder[1],
       );
       expect(tx.lead.update).not.toHaveBeenCalled();
@@ -548,12 +649,14 @@ describe('transfer approval with attributed CONTRACT_WON', () => {
         }),
       },
       automatedDelivery: {
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
         findFirst: jest
           .fn()
           .mockResolvedValue({ outboundMessageId: 'instructions-1' }),
         findUnique: jest.fn().mockResolvedValue(null),
       },
       transferPaymentProofMessage: {
+        findMany: jest.fn(() => Promise.resolve([...proofs.values()])),
         findUnique: jest.fn(({ where }) =>
           Promise.resolve(proofs.get(where.messageId) || null),
         ),
@@ -700,6 +803,7 @@ describe('transfer approval with attributed CONTRACT_WON', () => {
     );
     const deliveries = {
       prepareBatch: jest.fn().mockResolvedValue(undefined),
+      prepareBatchInTransaction: jest.fn().mockResolvedValue(undefined),
       deliverPreparedBatch: jest.fn().mockResolvedValue({ confirmed: 1 }),
     } as unknown as AutomatedDeliveryService;
     const payments = new PaymentsService(
