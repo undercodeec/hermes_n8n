@@ -34,6 +34,7 @@ import { LeadsService } from '../leads/leads.service';
 import { AutomatedDeliveryService } from '../automated-deliveries/automated-delivery.service';
 import { PaymentsService } from './payments.service';
 import { TransferIntentPolicy } from './transfer-intent.policy';
+import { CommercialPolicyService } from '../hermes/commercial-policy.service';
 
 describe('PaymentsService', () => {
   const message = {
@@ -560,6 +561,7 @@ describe('transfer approval with attributed CONTRACT_WON', () => {
     const conversions = new Map<string, Record<string, any>>();
     const jobs = new Map<string, Record<string, any>>();
     const messages = new Map<string, Record<string, any>>();
+    const decisionNotices = new Map<string, Record<string, any>>();
     const tasks: Record<string, any>[] = [];
     let transfer: Record<string, any> | null = null;
     const proofMessage = {
@@ -576,14 +578,14 @@ describe('transfer approval with attributed CONTRACT_WON', () => {
     };
     const config = {
       get: jest.fn(
-        (name: string) =>
+        (name: string, fallback?: string) =>
           ({
             PAYMENTS_TRANSFER_ENABLED: 'true',
             PAYMENTS_ACCOUNT_ENCRYPTION_KEY: key.toString('hex'),
             AD_ATTRIBUTION_REFERENCE_PEPPER: pepper,
             ADVERTISING_GOOGLE_SEND_ENABLED: 'false',
             ADVERTISING_GOOGLE_SYNC_ENABLED: 'false',
-          })[name] || '',
+          })[name] ?? fallback,
       ),
     } as unknown as ConfigService;
     const db: any = {
@@ -841,8 +843,34 @@ describe('transfer approval with attributed CONTRACT_WON', () => {
     );
     const deliveries = {
       prepareBatch: jest.fn().mockResolvedValue(undefined),
-      prepareBatchInTransaction: jest.fn().mockResolvedValue(undefined),
-      deliverPreparedBatch: jest.fn().mockResolvedValue({ confirmed: 1 }),
+      prepareBatchInTransaction: jest.fn(async (_tx, batch) => {
+        const part = batch.parts.find(
+          (item: any) => item.metadata?.action === 'TRANSFER_DECISION',
+        );
+        if (part)
+          decisionNotices.set(batch.sourceMessageId, {
+            ...part,
+            status: 'PREPARED',
+          });
+      }),
+      deliverPreparedBatch: jest.fn(async (sourceId) => {
+        const notice = decisionNotices.get(sourceId);
+        if (notice && notice.status === 'PREPARED') {
+          notice.status = 'CONFIRMED';
+          messages.set('decision-outbound', {
+            id: 'decision-outbound',
+            conversationId: 'conversation-1',
+            contactId: 'contact-1',
+            direction: MessageDirection.OUTBOUND,
+            sender: MessageSender.SYSTEM,
+            content: notice.content,
+            metadata: notice.metadata,
+            createdAt: new Date(),
+            rawPayload: null,
+          });
+        }
+        return { confirmed: 1 };
+      }),
     } as unknown as AutomatedDeliveryService;
     const payments = new PaymentsService(
       prisma,
@@ -932,7 +960,7 @@ describe('transfer approval with attributed CONTRACT_WON', () => {
     ).resolves.toBe('payment_proof');
     expect(proofs.size).toBe(1);
     expect(tasks).toHaveLength(1);
-    expect(messages.size).toBe(4);
+    expect(messages.size).toBe(5);
     const won = conversions.get(`lead-1:${AdvertisingEventType.CONTRACT_WON}`)!;
     expect(won).toMatchObject({
       leadId: lead.id,
@@ -973,6 +1001,158 @@ describe('transfer approval with attributed CONTRACT_WON', () => {
     ).toHaveLength(1);
     expect(
       [...jobs.values()].filter((job) => job.conversionId === won.id),
+    ).toHaveLength(1);
+
+    // The store is an in-memory transaction double, not PostgreSQL or Meta.
+    // Exercise the same history builder used by the next commercial AI turn.
+    expect(decisionNotices.get('proof-1')).toMatchObject({
+      status: 'CONFIRMED',
+      metadata: { action: 'TRANSFER_DECISION' },
+    });
+    expect(messages.get('decision-outbound')?.content).toContain(
+      'transferencia fue confirmada',
+    );
+    db.message.findMany = jest.fn(async (args) =>
+      args.where?.NOT
+        ? [...messages.values()].filter(
+            (item, index, all) =>
+              all.findIndex((other) => other.id === item.id) === index,
+          )
+        : [],
+    );
+    db.conversationState = {
+      findUnique: jest.fn().mockResolvedValue(null),
+      upsert: jest.fn().mockResolvedValue({}),
+    };
+    db.task.findMany = jest.fn(async ({ where }) =>
+      tasks.filter((task) =>
+        typeof where.status === 'string'
+          ? task.status === where.status
+          : where.status.in.includes(task.status),
+      ),
+    );
+    const engine = {
+      respond: jest
+        .fn()
+        .mockResolvedValue({
+          replyText:
+            'Nuestro equipo continuará con los siguientes pasos de su proyecto.',
+          proposedActions: [{ type: 'none' }],
+          engine: 'gemini_direct',
+          providerModel: 'synthetic',
+          traceId: 'next-inbound',
+          business: {},
+        }),
+      selectedEngine: jest.fn().mockReturnValue('gemini_direct'),
+    };
+    Object.assign(deliveries, {
+      recoverBatch: jest.fn().mockResolvedValue(null),
+      getBatchProgress: jest.fn().mockResolvedValue(undefined),
+    });
+    db.conversation.findUnique = jest
+      .fn()
+      .mockResolvedValue({
+        id: 'conversation-1',
+        status: ConversationStatus.ACTIVE,
+        createdAt: new Date(),
+        contact: { waId: proofMessage.from, name: 'Prueba', email: null },
+      });
+    db.message.findFirst = jest.fn().mockResolvedValue(null);
+    const autoReply = new AutoReplyService(
+      config,
+      prisma,
+      { showTypingIndicator: jest.fn() } as never,
+      engine as never,
+      {} as never,
+      {
+        recordCommercialProfileFromConversation: jest
+          .fn()
+          .mockResolvedValue({}),
+        qualifyFromConversation: jest.fn().mockResolvedValue({}),
+      } as never,
+      {} as never,
+      new CommercialPolicyService(),
+      {
+        snapshot: jest
+          .fn()
+          .mockResolvedValue({
+            marketSource: 'UNKNOWN',
+            relevantServiceCodes: [],
+            offers: [],
+            needsMarketClarification: false,
+          }),
+      } as never,
+      {
+        consumeAiQuota: jest.fn().mockResolvedValue(true),
+        inspectGeneratedResponse: jest
+          .fn()
+          .mockReturnValue({ action: 'ALLOW' }),
+      } as never,
+      {} as never,
+      deliveries,
+      undefined,
+      undefined,
+      undefined,
+      payments,
+    );
+    const context = await (autoReply as any).buildConversationContext(
+      'contact-1',
+      'conversation-1',
+      ['next-inbound'],
+    );
+    expect(context.leadStage).toBe(LeadStage.WON);
+    expect(context.recentMessages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          role: 'assistant',
+          content: expect.stringContaining('transferencia fue confirmada'),
+        }),
+      ]),
+    );
+    messages.set('next-inbound', {
+      id: 'next-inbound',
+      conversationId: 'conversation-1',
+      contactId: 'contact-1',
+      content: '¿Cuáles son los siguientes pasos?',
+      direction: MessageDirection.INBOUND,
+      createdAt: new Date(),
+      rawPayload: null,
+      metadata: {},
+      wamid: 'wamid.next',
+    });
+    await autoReply.process({
+      conversationId: 'conversation-1',
+      contactId: 'contact-1',
+      inboundMessageId: 'next-inbound',
+    });
+    expect(engine.respond).toHaveBeenCalledTimes(1);
+    const input = engine.respond.mock.calls[0][0] as any;
+    expect(input.customerMessage).toBe('¿Cuáles son los siguientes pasos?');
+    expect(input.firstReply).toBe(false);
+    expect(input.approvedContext.leadStage).toBe(LeadStage.WON);
+    expect(input.approvedContext.recentMessages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          role: 'assistant',
+          text: expect.stringContaining('transferencia fue confirmada'),
+        }),
+      ]),
+    );
+    expect(input.approvedContext.conversationGuidance).toBeDefined();
+    expect(deliveries.prepareBatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourceMessageId: 'next-inbound',
+        deliveryKind: 'HERMES_REPLY',
+        parts: expect.arrayContaining([
+          expect.objectContaining({
+            content: expect.stringContaining('siguientes pasos'),
+          }),
+        ]),
+      }),
+    );
+    await deliveries.deliverPreparedBatch('proof-1');
+    expect(
+      [...messages.values()].filter((item) => item.id === 'decision-outbound'),
     ).toHaveLength(1);
   });
 });
