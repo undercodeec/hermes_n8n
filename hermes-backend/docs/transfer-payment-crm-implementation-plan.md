@@ -454,6 +454,8 @@ PAYMENTS_REVIEW_SLA_HOURS=24
 
 No añadir variables de bucket, storage, retención de archivos ni descarga de media. La bandera `PAYMENTS_TRANSFER_ENABLED` debe impedir envío automático de cuentas y detección de comprobantes hasta completar configuración, pruebas y permisos.
 
+Piloto opcional: `PAYMENTS_TRANSFER_PILOT_ALLOWLIST` acepta un arreglo JSON de objetos con exactamente `conversationId` y `contactId` (identificadores internos, no teléfonos), por ejemplo `[{"conversationId":"ID_CONVERSACION","contactId":"ID_CONTACTO"}]`. Solo autoriza la pareja exacta para instrucciones, detección de comprobantes y respuestas de estado; las instrucciones y respuestas también exigen que el mensaje origen pertenezca a esa pareja y sea entrante del contacto. Ausente conserva el comportamiento anterior; configurada vacía, inválida o con cualquier entrada inválida bloquea todo. `PAYMENTS_TRANSFER_ENABLED` sigue siendo el interruptor principal. No registrar ni publicar el contenido de la lista. Para detener el piloto, apagar la bandera o configurar `[]`; retirar la variable vuelve al comportamiento global anterior, no equivale a detenerlo. La reconciliación de envíos ya realizados y la revisión humana no se bloquean para preservar consistencia y recuperación.
+
 ## 15. Despliegue y rollback
 
 ### Orden de despliegue

@@ -93,7 +93,7 @@ describe('PaymentsService', () => {
   } as unknown as PrismaService;
   const config = {
     get: jest.fn((key: string) =>
-      key === 'PAYMENTS_TRANSFER_ENABLED' ? 'true' : '',
+      key === 'PAYMENTS_TRANSFER_ENABLED' ? 'true' : undefined,
     ),
   } as unknown as ConfigService;
   const deliveries = {
