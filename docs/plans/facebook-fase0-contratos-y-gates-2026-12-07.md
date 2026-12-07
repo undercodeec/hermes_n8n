@@ -26,7 +26,7 @@
 
 **Identidad y conversación:** modelo propuesto `ExternalIdentity(provider, channel, assetId, externalId, contactId)` con unicidad `(provider, channel, assetId, externalId)`; WhatsApp migra con backfill reversible, sin convertir PSID en `waId`. `Conversation` incluye identidad/activo/canal y `Message` identificador externo por proveedor/activo, sin romper `wamid`. Solo humano o reglas verificadas vinculan identidades de canales diferentes; la recepción de formulario crea lead/contacto sin chat inventado.
 
-**Listar para Todas:** `GET /conversations` versionado o compatible con filtros `channel=all|whatsapp|facebook_messenger`, `assetId` cuando aplique, `status`, `assignee`, `search`, cursor y límite, con total por filtro cuando el backend pueda garantizarlo; nuevos canales y atributos de capacidad (`canReply`, motivo, ventana) en detalle, no por supuestos del cliente. Endpoint actual sin `channel` permanece WhatsApp para preservar enlaces y consumidores; si una vista agregada exige nueva ruta, documentar versión y adaptador en CRM. Servidor autoriza filtrado y detalle para todos los roles; no basta ocultar controles en UI. `priorityOnly`, `conversationId` y enlaces antiguos conservan semántica.
+**Listar para Todas:** `GET /conversations` versionado o compatible con filtros `channel=all|whatsapp|facebook_messenger`, `assetId` cuando aplique, `status`, `assignee`, `search`, **página y límite** con total por filtro; el esquema actual usa paginación por página, y un cursor futuro requeriría acuerdo de versión aparte. Incluir nuevos canales y atributos de capacidad (`canReply`, motivo, ventana) en detalle, no por supuestos del cliente. Endpoint actual sin `channel` permanece WhatsApp para preservar enlaces y consumidores; si una vista agregada exige nueva ruta, documentar versión y adaptador en CRM. Servidor autoriza filtrado y detalle para todos los roles; no basta ocultar controles en UI. `priorityOnly`, `conversationId` y enlaces antiguos conservan semántica.
 
 **Eventos y salida:** webhook de Page separado del flujo `whatsapp_business_account`; comprobar firma sobre raw body y activo permitido, persistir antes del ACK, despachar por familia `messaging`, `feed`, `leadgen` con deduplicación de proveedor/activo/evento. Respuestas Messenger por adaptador/política específicos; no enviar por cliente WhatsApp. Auditoría con IDs y estados sin mensajes/tokens en logs. Recuperación tras crash, retry/backoff y cola de errores. Reglas CAPI/audiencias con idempotencia por operación y destino independientes de Google Ads.
 
@@ -51,6 +51,24 @@ Propuesta de API **nueva, no existente**; rutas definitivas sujetas a acuerdo en
 | `DELETE /api/v1/integrations/facebook/connection` | ADMIN; detener ingesta/envíos, invalidar secreto local cifrado y auditar. No afirmar revocación remota si no hay confirmación. |
 | `GET /api/v1/conversations?channel=all|whatsapp|facebook_messenger&assetId=…` | ADMIN/SALES_AGENT, paginación y totales del filtro real; `assetId` opcional solo cuando aplica y validado contra selección autorizada. Sin parámetro en contrato legado = WhatsApp. Filtrar por rol en servidor; error explícito ante valores inválidos. |
 | `GET/POST /webhooks/meta/facebook` | Verificación de challenge, HMAC raw body y página/activo, persistencia idempotente antes del ACK; **no** es callback OAuth y no requiere JWT, sí validación específica. |
+
+Ejemplo **ficticio** de lista agregada, para acordar semántica con el CRM (no respuesta actual):
+
+```json
+{
+  "schemaVersion": 1,
+  "data": [
+    { "id": "conversation-example-1", "channel": "whatsapp", "assetId": "wa-example", "canReply": true, "replyRestriction": null },
+    { "id": "conversation-example-2", "channel": "facebook_messenger", "assetId": "page-example", "canReply": false, "replyRestriction": "THREAD_NOT_OWNED" }
+  ],
+  "page": 1,
+  "limit": 20,
+  "total": 2,
+  "totalPages": 1
+}
+```
+
+La paginación `page/limit/total/totalPages` sigue la forma del servicio actual; cursor versus página debe acordarse antes de integrar, **no** devolver ambos modelos como si estuvieran aprobados. `assetId` se reserva al activo del canal, no a una empresa SaaS; `canReply` y código de restricción vienen del servidor y se recalculan al enviar para prevenir respuestas tras revocación o pérdida de control del hilo.
 
 Los códigos de error propuestos (`OAUTH_STATE_INVALID`, `PAGE_NOT_AUTHORIZED`, `CONNECTION_REAUTH_REQUIRED`) deben ser estables y no incluir payloads Graph ni credenciales. Nuevas tablas aditivas de conexión/intent/page/identidad social y un índice por `(canal, página, externalId)` permiten flag OFF. Decisión obligatoria antes de migración: hacer `waId` nullable tras auditar consumidores y backfill de identidades WhatsApp; **no** inventar un número opaco transitorio salvo demostrar que ningún consumidor lo trataría como teléfono. Rollback de app apaga flag y suscripción social; no borrar tablas/filas recibidas ni revertir migraciones con pérdida. Probar compatibilidad con PostgreSQL desechable y rollback de versión de app.
 
