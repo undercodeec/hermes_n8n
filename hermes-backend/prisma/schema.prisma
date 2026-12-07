@@ -144,8 +144,28 @@ model Contact {
   automatedDeliveries     AutomatedDelivery[]
   meetings                Meeting[]
   transferPayments        TransferPayment[]
+  externalIdentities      ContactExternalIdentity[]
 
   @@map("contacts")
+}
+
+// Additive identity storage. Legacy WhatsApp rows use a reserved, unscoped
+// asset; never treat that marker as a real Meta asset or infer cross-channel
+// ownership from it. No social channel reads/writes these rows yet.
+model ContactExternalIdentity {
+  id         String   @id @default(uuid())
+  contactId  String
+  provider   String
+  channel    String
+  assetId    String
+  externalId String
+  createdAt  DateTime @default(now())
+
+  contact Contact @relation(fields: [contactId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, channel, assetId, externalId], map: "contact_external_identities_scope_key")
+  @@index([contactId])
+  @@map("contact_external_identities")
 }
 
 model Campaign {
