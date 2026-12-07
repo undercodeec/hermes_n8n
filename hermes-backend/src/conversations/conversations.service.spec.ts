@@ -41,6 +41,7 @@ describe('ConversationsService', () => {
     jest.clearAllMocks();
     tx.conversation.findUnique.mockResolvedValue({
       id: 'conversation-1',
+      channel: 'whatsapp',
       status: ConversationStatus.HANDED_OFF,
       contactId: 'contact-1',
       contact: { waId: '593999999999' },
@@ -109,6 +110,7 @@ describe('ConversationsService', () => {
   it('rechaza respuestas manuales en una conversación cerrada', async () => {
     tx.conversation.findUnique.mockResolvedValue({
       id: 'conversation-1',
+      channel: 'whatsapp',
       status: ConversationStatus.CLOSED,
       contact: { waId: '593999999999' },
     });
@@ -142,6 +144,7 @@ describe('ConversationsService', () => {
     async (_label, handoff, status) => {
       tx.conversation.findUnique.mockResolvedValue({
         id: 'conversation-1',
+        channel: 'whatsapp',
         status,
         contact: { waId: '593999999999' },
       });

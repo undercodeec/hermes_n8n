@@ -1,13 +1,13 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsString, IsOptional } from 'class-validator';
+import { IsString, IsOptional, IsIn } from 'class-validator';
 
 export class CreateConversationDto {
   @ApiProperty({ description: 'ID del contacto' })
   @IsString()
   contactId: string;
 
-  @ApiPropertyOptional({ description: 'Canal', default: 'whatsapp' })
+  @ApiPropertyOptional({ enum: ['whatsapp'], default: 'whatsapp' })
   @IsOptional()
-  @IsString()
-  channel?: string;
+  @IsIn(['whatsapp'])
+  channel?: 'whatsapp';
 }

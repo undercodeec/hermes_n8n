@@ -6,6 +6,7 @@ import {
   IsDateString,
   IsEnum,
   IsInt,
+  IsIn,
   IsOptional,
   IsString,
   Max,
@@ -13,6 +14,11 @@ import {
 } from 'class-validator';
 
 export class QueryConversationsDto {
+  @ApiPropertyOptional({ enum: ['whatsapp'], default: 'whatsapp' })
+  @IsOptional()
+  @IsIn(['whatsapp'])
+  channel?: 'whatsapp';
+
   @ApiPropertyOptional({ default: 1, minimum: 1 })
   @IsOptional()
   @IsInt()

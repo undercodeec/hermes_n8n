@@ -907,6 +907,10 @@ describe('WebhookService campaign replies', () => {
     const result = await (service as any).getOrCreateConversation('contact-1');
 
     expect(result.status).toBe(ConversationStatus.HANDED_OFF);
+    expect(prismaMock.conversation.findFirst).toHaveBeenCalledWith({
+      where: { contactId: 'contact-1', channel: 'whatsapp' },
+      orderBy: { updatedAt: 'desc' },
+    });
     expect(prismaMock.conversation.update).toHaveBeenCalledWith({
       where: { id: 'conversation-closed' },
       data: { status: ConversationStatus.HANDED_OFF, closedAt: null },

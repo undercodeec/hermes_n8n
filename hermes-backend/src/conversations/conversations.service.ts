@@ -158,18 +158,25 @@ export class ConversationsService {
   }
 
   async create(dto: CreateConversationDto) {
+    if (dto.channel !== undefined && dto.channel !== 'whatsapp') {
+      throw new BadRequestException('Solo se admite el canal whatsapp');
+    }
     return this.prisma.conversation.create({
       data: {
         contactId: dto.contactId,
-        channel: dto.channel || 'whatsapp',
+        channel: 'whatsapp',
       },
       include: { contact: true },
     });
   }
 
   async findAll(query: QueryConversationsDto) {
+    // Validate direct service calls as well as the HTTP DTO.
+    if (query.channel !== undefined && query.channel !== 'whatsapp') {
+      throw new BadRequestException('Solo se admite el canal whatsapp');
+    }
     const skip = (query.page - 1) * query.limit;
-    const where: Prisma.ConversationWhereInput = {};
+    const where: Prisma.ConversationWhereInput = { channel: 'whatsapp' };
 
     if (query.status) where.status = query.status;
     if (query.from || query.to) {
@@ -403,6 +410,9 @@ export class ConversationsService {
         });
         if (!conversation)
           throw new NotFoundException('Conversación no encontrada');
+        if (conversation.channel !== 'whatsapp') {
+          throw new BadRequestException('Solo se puede responder por whatsapp');
+        }
         if (conversation.status === ConversationStatus.CLOSED) {
           throw new ConflictException({
             code: 'CONVERSATION_CLOSED',

@@ -628,7 +628,7 @@ export class WebhookService implements OnModuleInit, OnModuleDestroy {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${contactId}))`;
 
       const latestConversation = await tx.conversation.findFirst({
-        where: { contactId },
+        where: { contactId, channel: 'whatsapp' },
         orderBy: { updatedAt: 'desc' },
       });
 
