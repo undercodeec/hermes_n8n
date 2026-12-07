@@ -7,12 +7,13 @@
 | Tema | Documento con autoridad en este índice | Tipo y límite |
 |---|---|---|
 | Facebook y bandeja Comunicaciones unificada | [Plan Facebook y multicanal](plans/facebook-comunicaciones-multicanal-2026-12-07.md) | **Propuesta** de una empresa, Messenger, comentarios, Lead Ads, audiencias y CAPI; no implementada ni desplegada. Incluye vista «Todas las conversaciones» con filtros, conserva WhatsApp. |
+| Fase 0 Facebook: requisitos, contratos y gates | [Especificación fase 0](plans/facebook-fase0-contratos-y-gates-2026-12-07.md) | **Diseño** y lista de validaciones/decisiones; no certifica permisos de Meta ni autorización productiva. |
 | Arquitectura vigente | [`hermes-backend/prisma/schema.prisma`](../hermes-backend/prisma/schema.prisma) y código del checkout/commit que se esté auditando | **Código**, no los informes; comprobar rama, HEAD y dirty antes de tomar decisiones. |
-| Operación backend | [Runbook backend](../hermes-backend/docs/deployment-runbook.md) y procedimientos aplicables tras verificar versión/servicio | **Procedimiento**, no autorización ni prueba de despliegue. No inferir runtime actual de informes antiguos. |
-| Contrato UnderCode↔Hermes | [Contrato histórico de piloto](../hermes-backend/docs/undercodeec-pilot-data-contract.md) y endpoints efectivos | Documento fechado: contrastar con ambos repositorios y API antes de reutilizarlo. |
+| Operación backend | [Runbook histórico versionado](../hermes-backend/docs/deployment-vps-runbook-2026-09-22.md) y procedimientos aplicables tras verificar versión/servicio | **Procedimiento de fecha anterior**, no autorización ni prueba de despliegue; `hermes-backend/docs/deployment-runbook.md` existe solo localmente en este checkout y puede faltar en otro clon. No inferir runtime actual. |
+| Contrato UnderCode↔Hermes | Endpoints efectivos del backend y del CRM; `hermes-backend/docs/undercodeec-pilot-data-contract.md` existe **solo localmente**, pendiente de reconciliar/versionar. | No enlazar ni dar autoridad de versión a documento no publicado; contrastar código de ambos repositorios antes de reutilizarlo. |
 | Google Ads | [Atribución/publicidad](../hermes-backend/docs/advertising-attribution.md), código efectivo y QA del candidato correspondiente | Ads parcial; un candidato histórico fue **NO GO**. No afirmar OAuth Ads ni permisos aprobados por mera presencia de configuración. |
 | Aprendizaje/IA | [Plan del learning loop](../hermes-backend/docs/hermes-learning-loop-plan.md) | Antecedentes y fases con fechas propias; no deducir activación. |
-| Privacidad | [Decisiones pendientes históricas](../ProyectMD/privacidad-y-retencion-pendiente-2026-10-26.md) | No constituye política aprobada ni habilita CAPI/audiencias. |
+| Privacidad | `ProyectMD/privacidad-y-retencion-pendiente-2026-10-26.md` existe **solo localmente** en este checkout. | No constituye política aprobada, no se enlaza como fuente versionada ni habilita CAPI/audiencias. |
 
 ## Regla de precedencia y mantenimiento
 
