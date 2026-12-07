@@ -2,6 +2,10 @@
 -- existing send paths. Do not infer an actual WABA/phone asset for old records.
 -- Fail BEFORE any DDL if legacy data cannot satisfy the new identity check.
 -- Do not fabricate a WhatsApp identifier or silently discard such records.
+-- Hold contact writers through the preflight and backfill. A failed check or
+-- subsequent DDL error rolls the whole migration back, without partial tables.
+BEGIN;
+LOCK TABLE "contacts" IN SHARE ROW EXCLUSIVE MODE;
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM "contacts" WHERE length(btrim("waId")) = 0) THEN
@@ -37,3 +41,4 @@ ALTER TABLE "contact_external_identities" ADD CONSTRAINT "contact_external_ident
 INSERT INTO "contact_external_identities" ("id", "contactId", "provider", "channel", "assetId", "externalId")
 SELECT gen_random_uuid()::text, "id", 'meta', 'whatsapp', 'legacy_unscoped', "waId"
 FROM "contacts";
+COMMIT;
