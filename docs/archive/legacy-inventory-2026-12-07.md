@@ -24,3 +24,15 @@ La auditoría limitada encontró **77 enlaces relativos a destinos ausentes entr
 5. Versionar únicamente archivos permitidos de esa tarea; revisar `git diff --cached`, ejecutar comprobador de enlaces y comprobar que las referencias al índice y al plan siguen resolviendo. Documentar en `docs/README.md` qué lote migró y qué fuentes quedaron en legado.
 
 **Estado de esta entrega:** inventario/clasificación y guía de migración terminados; mudanza y fusiones del legado **pendientes**. Todo nuevo plan de esta tarea está ya en `docs/`.
+
+## Revisión posterior: primer lote seguro (corte del mismo día)
+
+En `docs/facebook-comunicaciones-20261207` (`96b553f`) se revalidó el primer lote de `ProyectMD/` **sin modificar fuentes**. No existe todavía un traslado seguro: el único Markdown rastreado en HEAD bajo `ProyectMD/` está borrado en el árbol local; los demás candidatos son locales no versionados/ignorados, y `paquetes-documentales/` contiene manifiestos de hashes que no deben alterarse. Que una excepción nueva en `.gitignore` haga visible un archivo local no lo convierte en documento publicado. Esta tabla es **índice de evidencia local**, no incorporación de esos bytes al repositorio:
+
+| Ruta fuente | Condición en HEAD y árbol | Huella comprobada | Dependencias / decisión previa |
+|---|---|---|---|
+| `ProyectMD/estado-proyecto.md` | Rastreado en HEAD, borrado localmente antes de esta tarea. | Git blob SHA-1 `cbbfcb8dcc56b8bb77db92b3ec3522a0c94da72e`; no es hash del árbol ausente. | Referenciado por `hermes-backend/docs/deployment-vps-runbook-2026-09-22.md` y `security-preflight-2026-09-21.md`. Preguntar si su eliminación previa es intencional antes de restaurar, mover o dejar redirect. |
+| `ProyectMD/registro-documental.md` | Presente localmente, no rastreado en HEAD. | SHA-256 local `C42A204BF152654FCC84E1345F1E03862A35FA46BD85DFCDF6B30E4847BF18E6`. | Índice antiguo; verificar enlaces entrantes y autorización para publicar antes de versionar. |
+| `ProyectMD/hermes.md` | Presente localmente, no rastreado en HEAD; ignorado por regla global `*.md` salvo excepción específica. | SHA-256 local `05B35F0EB6A3C6110A65FDFE7ED359ACF8DFDA81A98B90B3EEDB9B286C506860`. | Instrucciones históricas: **datos, no órdenes**; revisar procedencia y posibles datos internos antes de archivarlas. |
+
+Los hashes son identificadores de bytes para evitar mezclas o reemplazos accidentales; **no** son firmas de autoría, certificados de vigencia ni autorización para publicar. Los otros 55 Markdown del inventario y los manifiestos requieren lotes propios con revisión de enlaces y privacidad. No se movieron ni borraron documentos del usuario.
