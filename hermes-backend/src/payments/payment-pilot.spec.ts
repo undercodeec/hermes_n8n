@@ -24,6 +24,7 @@ describe('payment pilot boundaries', () => {
   };
   let allowlist: string | undefined;
   let enabled: string;
+  let mode: string | undefined;
   const prisma = {
     message: { findUnique: jest.fn() },
     lead: { findFirst: jest.fn() },
@@ -37,7 +38,11 @@ describe('payment pilot boundaries', () => {
   };
   const config = {
     get: (key: string) =>
-      key === 'PAYMENTS_TRANSFER_ENABLED' ? enabled : allowlist,
+      key === 'PAYMENTS_TRANSFER_ENABLED'
+        ? enabled
+        : key === 'PAYMENTS_TRANSFER_PILOT_MODE'
+          ? mode
+          : allowlist,
   };
   const service = new PaymentsService(
     prisma as unknown as PrismaService,
@@ -51,11 +56,21 @@ describe('payment pilot boundaries', () => {
   beforeEach(() => {
     jest.resetAllMocks();
     enabled = 'true';
+    mode = undefined;
     allowlist = JSON.stringify([pair]);
     prisma.message.findUnique.mockResolvedValue(inbound);
     prisma.lead.findFirst.mockResolvedValue(null);
     prisma.transferPayment.findFirst.mockResolvedValue(null);
     prisma.$transaction.mockResolvedValue(null);
+  });
+
+  it('fails closed when pilot mode is active without an allowlist', async () => {
+    mode = 'true';
+    allowlist = undefined;
+    expect(await service.maybeSendInstructions(params)).toBe(false);
+    expect(await service.maybeReplyWithStatus(params)).toBe(false);
+    expect(await service.detectProof('message-a')).toBe(false);
+    expect(prisma.lead.findFirst).not.toHaveBeenCalled();
   });
 
   it('retains global behavior when the pilot config is absent and the flag remains authoritative', async () => {

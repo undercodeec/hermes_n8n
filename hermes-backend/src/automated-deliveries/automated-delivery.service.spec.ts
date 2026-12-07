@@ -256,6 +256,100 @@ describe('AutomatedDeliveryService', () => {
 
   afterEach(() => service.onModuleDestroy());
 
+  it.each([
+    'TRANSFER_INSTRUCTIONS',
+    'TRANSFER_STATUS',
+    'TRANSFER_PROOF_RECEIVED',
+    'TRANSFER_DECISION',
+  ])(
+    'blocks prepared and recovered %s outside the active pilot, then permits recovery',
+    async (action) => {
+      let allowlist: string | undefined;
+      const config = {
+        get: (key: string) =>
+          key === 'PAYMENTS_TRANSFER_PILOT_MODE'
+            ? 'true'
+            : key === 'PAYMENTS_TRANSFER_PILOT_ALLOWLIST'
+              ? allowlist
+              : undefined,
+      };
+      service = new AutomatedDeliveryService(
+        store.prisma as unknown as PrismaService,
+        meta as unknown as MetaService,
+        config as unknown as ConfigService,
+      );
+      store.rows.push(
+        preparedRow({
+          deliveryKind: 'SYSTEM_NOTICE',
+          sender: 'SYSTEM',
+          metadata: { action },
+        }),
+      );
+      expect((await service.deliverPreparedBatch('inbound-1')).reasonCode).toBe(
+        'PAYMENT_PILOT_BLOCKED',
+      );
+      expect((await service.recoverBatch('inbound-1'))?.reasonCode).toBe(
+        'PAYMENT_PILOT_BLOCKED',
+      );
+      expect(meta.sendTextMessage).not.toHaveBeenCalled();
+      expect(store.rows[0].status).toBe('PREPARED');
+      allowlist = JSON.stringify([
+        { conversationId: 'conversation-1', contactId: 'contact-1' },
+      ]);
+      await service.recoverBatch('inbound-1');
+      expect(meta.sendTextMessage).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('does not block ordinary messages in active pilot mode', async () => {
+    const config = {
+      get: (key: string) =>
+        key === 'PAYMENTS_TRANSFER_PILOT_MODE' ? 'true' : undefined,
+    };
+    service = new AutomatedDeliveryService(
+      store.prisma as unknown as PrismaService,
+      meta as unknown as MetaService,
+      config as unknown as ConfigService,
+    );
+    store.rows.push(preparedRow());
+    await service.deliverPreparedBatch('inbound-1');
+    expect(meta.sendTextMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('rechecks after claiming and releases the claim before any Meta call', async () => {
+    let reads = 0;
+    const config = {
+      get: (key: string) => {
+        if (key === 'PAYMENTS_TRANSFER_PILOT_MODE') return 'true';
+        if (key === 'PAYMENTS_TRANSFER_PILOT_ALLOWLIST')
+          return ++reads === 1
+            ? JSON.stringify([
+                { conversationId: 'conversation-1', contactId: 'contact-1' },
+              ])
+            : undefined;
+        return undefined;
+      },
+    };
+    service = new AutomatedDeliveryService(
+      store.prisma as unknown as PrismaService,
+      meta as unknown as MetaService,
+      config as unknown as ConfigService,
+    );
+    store.rows.push(
+      preparedRow({
+        deliveryKind: 'SYSTEM_NOTICE',
+        sender: 'SYSTEM',
+        metadata: { action: 'TRANSFER_DECISION' },
+      }),
+    );
+    expect((await service.deliverPreparedBatch('inbound-1')).reasonCode).toBe(
+      'PAYMENT_PILOT_BLOCKED',
+    );
+    expect(meta.sendTextMessage).not.toHaveBeenCalled();
+    expect(store.rows[0].status).toBe('PREPARED');
+    expect(store.rows[0].claimToken).toBeNull();
+  });
+
   it('recovers only aged prepared decisions, without dispatching the proof ack or ambiguous rows', async () => {
     const old = new Date(Date.now() - 120_000);
     const decision = (id: string, overrides: Row = {}) =>

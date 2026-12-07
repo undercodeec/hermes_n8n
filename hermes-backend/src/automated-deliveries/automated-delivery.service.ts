@@ -22,6 +22,7 @@ import { whatsappReplyWindow } from '../meta/whatsapp-service-window';
 import { PrismaService } from '../prisma/prisma.service';
 import { TasksService } from '../tasks/tasks.service';
 import { isSingleGenerationCanaryConversation } from '../auto-replies/single-generation-canary.policy';
+import { paymentPilotAllows } from '../payments/payment-pilot.policy';
 import {
   AutomatedDeliveryBatchResult,
   PrepareAutomatedDeliveryBatch,
@@ -380,6 +381,35 @@ export class AutomatedDeliveryService
         };
       }
 
+      const metadata = operation.metadata;
+      const paymentNotice =
+        operation.deliveryKind === 'SYSTEM_NOTICE' &&
+        metadata &&
+        typeof metadata === 'object' &&
+        !Array.isArray(metadata) &&
+        [
+          'TRANSFER_INSTRUCTIONS',
+          'TRANSFER_STATUS',
+          'TRANSFER_PROOF_RECEIVED',
+          'TRANSFER_DECISION',
+        ].includes(String(metadata.action));
+      if (
+        paymentNotice &&
+        !paymentPilotAllows(
+          this.config,
+          operation.conversationId,
+          operation.contactId,
+        )
+      ) {
+        // Keep the operation prepared for a later explicitly authorized recovery.
+        return {
+          handled: true,
+          confirmed,
+          terminal: false,
+          reasonCode: 'PAYMENT_PILOT_BLOCKED',
+        };
+      }
+
       const claim = await this.claim(operation);
       if (!claim.claimed) {
         return {
@@ -387,6 +417,37 @@ export class AutomatedDeliveryService
           confirmed,
           terminal: claim.terminal,
           reasonCode: claim.reasonCode,
+        };
+      }
+
+      // Configuration may have changed while claiming. No Meta call has begun.
+      if (
+        paymentNotice &&
+        !paymentPilotAllows(
+          this.config,
+          claim.operation.conversationId,
+          claim.operation.contactId,
+        )
+      ) {
+        await this.prisma.automatedDelivery.updateMany({
+          where: {
+            id: claim.operation.id,
+            status: AutomatedDeliveryStatus.DISPATCHING,
+            claimToken: claim.claimToken,
+          },
+          data: {
+            status: AutomatedDeliveryStatus.PREPARED,
+            claimToken: null,
+            claimExpiresAt: null,
+            dispatchStartedAt: null,
+            attempts: { decrement: 1 },
+          },
+        });
+        return {
+          handled: true,
+          confirmed,
+          terminal: false,
+          reasonCode: 'PAYMENT_PILOT_BLOCKED',
         };
       }
 

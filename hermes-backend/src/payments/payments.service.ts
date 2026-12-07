@@ -30,6 +30,7 @@ import {
   RejectTransferDto,
 } from './dto/transfer-decision.dto';
 import { TransferIntentPolicy } from './transfer-intent.policy';
+import { paymentPilotAllows } from './payment-pilot.policy';
 
 const OPEN_STATUSES: TransferPaymentStatus[] = [
   TransferPaymentStatus.INSTRUCTIONS_PREPARED,
@@ -69,40 +70,8 @@ export class PaymentsService {
     return this.config.get<string>('PAYMENTS_TRANSFER_ENABLED') === 'true';
   }
 
-  // Unset preserves the existing global flag behavior. Once configured, every
-  // entry must be valid and both internal IDs must match; malformed or empty
-  // configuration fails closed. Never log the configuration or its contents.
   private pilotAllows(conversationId: string, contactId: string): boolean {
-    const raw = this.config.get<string>('PAYMENTS_TRANSFER_PILOT_ALLOWLIST');
-    if (raw === undefined) return true;
-    try {
-      const entries: unknown = JSON.parse(raw);
-      if (!Array.isArray(entries) || entries.length === 0) return false;
-      if (
-        !entries.every((entry: unknown) => {
-          if (!entry || typeof entry !== 'object' || Array.isArray(entry))
-            return false;
-          const item = entry as Record<string, unknown>;
-          return (
-            Object.keys(item).length === 2 &&
-            typeof item.conversationId === 'string' &&
-            item.conversationId.trim() === item.conversationId &&
-            item.conversationId.length > 0 &&
-            typeof item.contactId === 'string' &&
-            item.contactId.trim() === item.contactId &&
-            item.contactId.length > 0
-          );
-        })
-      )
-        return false;
-      return entries.some(
-        (entry: { conversationId: string; contactId: string }) =>
-          entry.conversationId === conversationId &&
-          entry.contactId === contactId,
-      );
-    } catch {
-      return false;
-    }
+    return paymentPilotAllows(this.config, conversationId, contactId);
   }
 
   private async pilotAllowsMessage(params: {
