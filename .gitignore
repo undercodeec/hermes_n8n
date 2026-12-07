@@ -59,6 +59,9 @@ coverage/
 
 # Documentación interna (no se versiona)
 *.md
+!docs/README.md
+!docs/plans/facebook-comunicaciones-multicanal-2026-12-07.md
+!docs/archive/legacy-inventory-2026-12-07.md
 !hermes-backend/docs/crm-baseline-agent.md
 !hermes-backend/docs/nous-hermes-runbook.md
 !hermes-backend/docs/security-preflight-2026-09-21.md
