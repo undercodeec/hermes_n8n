@@ -505,7 +505,11 @@ export class LeadsService {
               state: true,
               handoffs: {
                 orderBy: { createdAt: 'desc' },
-                include: { assignedAgent: true },
+                include: {
+                  assignedAgent: {
+                    select: { id: true, name: true, email: true, role: true },
+                  },
+                },
               },
             },
           },

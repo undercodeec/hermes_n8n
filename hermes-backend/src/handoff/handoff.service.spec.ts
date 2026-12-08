@@ -43,6 +43,7 @@ describe('HandoffService', () => {
     tx.humanHandoff.findUnique.mockResolvedValue({
       id: 'handoff-1',
       conversationId: 'conversation-1',
+      conversation: { channel: 'whatsapp' },
       status: HandoffStatus.IN_PROGRESS,
       assignedAgentId: 'user-1',
     });
@@ -65,6 +66,7 @@ describe('HandoffService', () => {
       conversation: {
         findUnique: jest.fn().mockResolvedValue({
           id: 'conversation-1',
+          channel: 'whatsapp',
           status: ConversationStatus.ACTIVE,
           contact: handoff.conversation.contact,
         }),
@@ -134,6 +136,7 @@ describe('HandoffService', () => {
       conversation: {
         findUnique: jest.fn().mockResolvedValue({
           id: 'conversation-1',
+          channel: 'whatsapp',
           contactId: contact.id,
           contact,
           status: ConversationStatus.ACTIVE,

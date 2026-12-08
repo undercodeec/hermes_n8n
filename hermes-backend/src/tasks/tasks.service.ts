@@ -8,6 +8,13 @@ import {
   sanitizeDiagnosticSummary,
 } from '../hermes/hermes-diagnostics';
 
+const PUBLIC_ASSIGNEE_SELECT = {
+  id: true,
+  name: true,
+  email: true,
+  role: true,
+} satisfies Prisma.UserSelect;
+
 @Injectable()
 export class TasksService {
   constructor(private readonly prisma: PrismaService) {}
@@ -37,7 +44,11 @@ export class TasksService {
         ...dto,
         dueAt: dto.dueAt ? new Date(dto.dueAt) : undefined,
       },
-      include: { lead: true, conversation: true, assignedUser: true },
+      include: {
+        lead: true,
+        conversation: true,
+        assignedUser: { select: PUBLIC_ASSIGNEE_SELECT },
+      },
     });
   }
 
@@ -269,7 +280,10 @@ export class TasksService {
         skip,
         take: limit,
         orderBy: [{ dueAt: 'asc' }, { createdAt: 'desc' }],
-        include: { lead: true, assignedUser: true },
+        include: {
+          lead: true,
+          assignedUser: { select: PUBLIC_ASSIGNEE_SELECT },
+        },
       }),
       this.prisma.task.count({ where }),
     ]);
@@ -283,7 +297,7 @@ export class TasksService {
       include: {
         lead: { include: { contact: true } },
         conversation: true,
-        assignedUser: true,
+        assignedUser: { select: PUBLIC_ASSIGNEE_SELECT },
       },
     });
     if (!task) throw new NotFoundException('Tarea no encontrada');
@@ -299,7 +313,7 @@ export class TasksService {
     return this.prisma.task.update({
       where: { id },
       data,
-      include: { lead: true, assignedUser: true },
+      include: { lead: true, assignedUser: { select: PUBLIC_ASSIGNEE_SELECT } },
     });
   }
 

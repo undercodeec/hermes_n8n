@@ -28,6 +28,12 @@ const OPEN_HANDOFF_STATUSES: HandoffStatus[] = [
   HandoffStatus.ASSIGNED,
   HandoffStatus.IN_PROGRESS,
 ];
+const PUBLIC_AGENT_SELECT = {
+  id: true,
+  name: true,
+  email: true,
+  role: true,
+} satisfies Prisma.UserSelect;
 
 @Injectable()
 export class HandoffService {
@@ -62,7 +68,7 @@ export class HandoffService {
       handoff: Prisma.HumanHandoffGetPayload<{
         include: {
           conversation: { include: { contact: true } };
-          assignedAgent: true;
+          assignedAgent: { select: typeof PUBLIC_AGENT_SELECT };
         };
       }>;
       created: boolean;
@@ -77,6 +83,9 @@ export class HandoffService {
           include: { contact: true },
         });
         if (!conversation) {
+          throw new NotFoundException('Conversación no encontrada');
+        }
+        if (conversation.channel !== 'whatsapp') {
           throw new NotFoundException('Conversación no encontrada');
         }
         if (conversation.status === ConversationStatus.CLOSED) {
@@ -156,7 +165,7 @@ export class HandoffService {
           orderBy: { createdAt: 'desc' },
           include: {
             conversation: { include: { contact: true } },
-            assignedAgent: true,
+            assignedAgent: { select: PUBLIC_AGENT_SELECT },
           },
         });
 
@@ -185,7 +194,7 @@ export class HandoffService {
           },
           include: {
             conversation: { include: { contact: true } },
-            assignedAgent: true,
+            assignedAgent: { select: PUBLIC_AGENT_SELECT },
           },
         });
 
@@ -268,7 +277,10 @@ export class HandoffService {
   }
 
   async findAll(status?: HandoffStatus) {
-    const where = status ? { status } : {};
+    const where: Prisma.HumanHandoffWhereInput = {
+      conversation: { channel: 'whatsapp' },
+      ...(status ? { status } : {}),
+    };
     return this.prisma.humanHandoff.findMany({
       where,
       orderBy: { createdAt: 'desc' },
@@ -276,15 +288,15 @@ export class HandoffService {
         conversation: {
           include: { contact: true, state: true, lead: true },
         },
-        assignedAgent: true,
+        assignedAgent: { select: PUBLIC_AGENT_SELECT },
       },
     });
   }
 
   async findOne(id: string) {
     const [handoff, auditLogs] = await Promise.all([
-      this.prisma.humanHandoff.findUnique({
-        where: { id },
+      this.prisma.humanHandoff.findFirst({
+        where: { id, conversation: { channel: 'whatsapp' } },
         include: {
           conversation: {
             include: {
@@ -294,7 +306,7 @@ export class HandoffService {
               messages: { orderBy: { createdAt: 'desc' }, take: 20 },
             },
           },
-          assignedAgent: true,
+          assignedAgent: { select: PUBLIC_AGENT_SELECT },
         },
       }),
       this.prisma.auditLog.findMany({
@@ -332,7 +344,7 @@ export class HandoffService {
           assignedAgentId: agentId,
           status: HandoffStatus.IN_PROGRESS,
         },
-        include: { assignedAgent: true },
+        include: { assignedAgent: { select: PUBLIC_AGENT_SELECT } },
       });
       await tx.auditLog.create({
         data: {
@@ -433,8 +445,13 @@ export class HandoffService {
   }
 
   private async getOpenHandoff(tx: Prisma.TransactionClient, id: string) {
-    const handoff = await tx.humanHandoff.findUnique({ where: { id } });
+    const handoff = await tx.humanHandoff.findUnique({
+      where: { id },
+      include: { conversation: { select: { channel: true } } },
+    });
     if (!handoff) throw new NotFoundException('Handoff no encontrado');
+    if (handoff.conversation.channel !== 'whatsapp')
+      throw new NotFoundException('Handoff no encontrado');
     if (!OPEN_HANDOFF_STATUSES.includes(handoff.status)) {
       throw new ConflictException('El handoff ya no está abierto');
     }

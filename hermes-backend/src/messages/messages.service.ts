@@ -11,6 +11,12 @@ export class MessagesService {
   }
 
   async findByConversation(conversationId: string, page = 1, limit = 50) {
+    const conversation = await this.prisma.conversation.findUnique({
+      where: { id: conversationId },
+      select: { channel: true },
+    });
+    if (conversation?.channel !== 'whatsapp')
+      throw new NotFoundException('Conversación no encontrada');
     const skip = (page - 1) * limit;
 
     const [data, total] = await Promise.all([
@@ -27,7 +33,9 @@ export class MessagesService {
   }
 
   async findOne(id: string) {
-    const message = await this.prisma.message.findUnique({ where: { id } });
+    const message = await this.prisma.message.findFirst({
+      where: { id, conversation: { channel: 'whatsapp' } },
+    });
     if (!message) throw new NotFoundException('Mensaje no encontrado');
     return message;
   }
