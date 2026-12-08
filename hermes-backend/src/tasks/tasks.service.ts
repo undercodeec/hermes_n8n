@@ -1,4 +1,8 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateTaskDto } from './dto/create-task.dto';
 import { UpdateTaskDto } from './dto/update-task.dto';
@@ -39,17 +43,78 @@ export class TasksService {
   }
 
   async create(dto: CreateTaskDto) {
-    return this.prisma.task.create({
-      data: {
-        ...dto,
-        dueAt: dto.dueAt ? new Date(dto.dueAt) : undefined,
-      },
-      include: {
-        lead: true,
-        conversation: true,
-        assignedUser: { select: PUBLIC_ASSIGNEE_SELECT },
-      },
+    const include = {
+      lead: true,
+      conversation: true,
+      assignedUser: { select: PUBLIC_ASSIGNEE_SELECT },
+    };
+    const data = {
+      ...dto,
+      dueAt: dto.dueAt ? new Date(dto.dueAt) : undefined,
+      // Never accept provenance from the HTTP payload, including extra runtime fields.
+      originChannel: 'standalone',
+    };
+
+    // Keep the standalone path usable without requiring a transaction.
+    if (!dto.leadId && !dto.conversationId) {
+      const task = await this.prisma.task.create({ data, include });
+      const response = { ...task };
+      Reflect.deleteProperty(response, 'originChannel');
+      return response;
+    }
+
+    const task = await this.prisma.$transaction(async (tx) => {
+      // Lock both identities until insertion so concurrent changes cannot swap
+      // a lead's conversation/contact or a conversation's channel/contact.
+      const lead = dto.leadId
+        ? (
+            await tx.$queryRaw<
+              Array<{ contactId: string; conversationId: string | null }>
+            >`SELECT "contactId", "conversationId" FROM "leads" WHERE "id" = ${dto.leadId} FOR SHARE`
+          )[0]
+        : undefined;
+      if (dto.leadId && !lead) {
+        throw new NotFoundException('Lead no encontrado');
+      }
+      if (
+        lead?.conversationId &&
+        dto.conversationId &&
+        lead.conversationId !== dto.conversationId
+      ) {
+        throw new BadRequestException('El lead pertenece a otra conversación');
+      }
+
+      const conversationId = dto.conversationId ?? lead?.conversationId;
+      const conversation = conversationId
+        ? (
+            await tx.$queryRaw<
+              Array<{ contactId: string; channel: string }>
+            >`SELECT "contactId", "channel" FROM "conversations" WHERE "id" = ${conversationId} FOR SHARE`
+          )[0]
+        : undefined;
+      if (conversationId && !conversation) {
+        throw new NotFoundException('Conversación no encontrada');
+      }
+      if (conversation && conversation.channel !== 'whatsapp') {
+        throw new BadRequestException(
+          'Solo se admiten conversaciones de WhatsApp',
+        );
+      }
+      if (lead && conversation && lead.contactId !== conversation.contactId) {
+        throw new BadRequestException(
+          'El lead y la conversación pertenecen a contactos distintos',
+        );
+      }
+
+      const taskData = {
+        ...data,
+        originChannel: conversation ? 'whatsapp' : 'standalone',
+      };
+      return tx.task.create({ data: taskData, include });
     });
+    const response = { ...task };
+    Reflect.deleteProperty(response, 'originChannel');
+    return response;
   }
 
   /**
@@ -305,6 +370,17 @@ export class TasksService {
   }
 
   async update(id: string, dto: UpdateTaskDto) {
+    // A relink would leave the stored originChannel behind (or silently rewrite
+    // provenance). Task identity and provenance are immutable through this API.
+    if (
+      Object.prototype.hasOwnProperty.call(dto, 'leadId') ||
+      Object.prototype.hasOwnProperty.call(dto, 'conversationId') ||
+      Object.prototype.hasOwnProperty.call(dto, 'originChannel')
+    ) {
+      throw new BadRequestException(
+        'No se puede cambiar el lead, la conversación ni el origen de una tarea',
+      );
+    }
     await this.findOne(id);
     const data: Prisma.TaskUncheckedUpdateInput = { ...dto };
     if (dto.dueAt) data.dueAt = new Date(dto.dueAt);
