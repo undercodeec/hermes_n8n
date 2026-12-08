@@ -844,6 +844,8 @@ model Task {
   dueAt          DateTime?
   completedAt    DateTime?
   metadata       Json?
+  // NULL means historical/unknown origin; do not infer a channel from relations.
+  originChannel  String?    @db.VarChar(32)
   createdAt      DateTime   @default(now())
   updatedAt      DateTime   @updatedAt
 
