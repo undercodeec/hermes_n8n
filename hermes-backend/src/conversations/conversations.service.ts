@@ -329,7 +329,7 @@ export class ConversationsService {
       }),
     ]);
 
-    if (!conversation) {
+    if (!conversation || conversation.channel !== 'whatsapp') {
       throw new NotFoundException('Conversación no encontrada');
     }
 
@@ -351,9 +351,10 @@ export class ConversationsService {
   async findMessages(id: string, query: QueryMessagesDto) {
     const exists = await this.prisma.conversation.findUnique({
       where: { id },
-      select: { id: true },
+      select: { id: true, channel: true },
     });
-    if (!exists) throw new NotFoundException('Conversación no encontrada');
+    if (!exists || exists.channel !== 'whatsapp')
+      throw new NotFoundException('Conversación no encontrada');
 
     const skip = (query.page - 1) * query.limit;
     const [messages, total] = await Promise.all([
@@ -383,6 +384,7 @@ export class ConversationsService {
       where: {
         id: messageId,
         conversationId,
+        conversation: { channel: 'whatsapp' },
         sender: MessageSender.CONTACT,
         direction: MessageDirection.INBOUND,
         type: { in: [MessageType.IMAGE, MessageType.DOCUMENT] },
@@ -508,6 +510,9 @@ export class ConversationsService {
       if (!existing) {
         throw new NotFoundException('Conversación no encontrada');
       }
+      if (existing.channel !== 'whatsapp') {
+        throw new NotFoundException('Conversación no encontrada');
+      }
       if (status === ConversationStatus.CLOSED) {
         const openHandoff = await tx.humanHandoff.findFirst({
           where: { conversationId: id, status: { in: OPEN_HANDOFF_STATUSES } },
@@ -563,6 +568,9 @@ export class ConversationsService {
 
       const existing = await tx.conversation.findUnique({ where: { id } });
       if (!existing) {
+        throw new NotFoundException('Conversación no encontrada');
+      }
+      if (existing.channel !== 'whatsapp') {
         throw new NotFoundException('Conversación no encontrada');
       }
 

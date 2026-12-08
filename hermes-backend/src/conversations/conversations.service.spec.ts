@@ -160,6 +160,7 @@ describe('ConversationsService', () => {
     const closedAt = new Date('2026-09-18T18:00:00Z');
     tx.conversation.findUnique.mockResolvedValue({
       id: 'conversation-1',
+      channel: 'whatsapp',
       status: ConversationStatus.CLOSED,
       closedAt,
     });
@@ -190,6 +191,7 @@ describe('ConversationsService', () => {
   it('no devuelve a Hermes una conversación con handoff abierto', async () => {
     tx.conversation.findUnique.mockResolvedValue({
       id: 'conversation-1',
+      channel: 'whatsapp',
       status: ConversationStatus.CLOSED,
       closedAt: new Date(),
     });
@@ -204,6 +206,7 @@ describe('ConversationsService', () => {
   it('no cierra una conversación con atención humana abierta', async () => {
     tx.conversation.findUnique.mockResolvedValue({
       id: 'conversation-1',
+      channel: 'whatsapp',
       status: ConversationStatus.HANDED_OFF,
     });
     tx.humanHandoff.findFirst.mockResolvedValue({ id: 'handoff-1' });
@@ -217,6 +220,7 @@ describe('ConversationsService', () => {
     const occurredAt = '2026-09-20T18:00:00.000Z';
     (prisma.conversation.findUnique as unknown as jest.Mock).mockResolvedValue({
       id: 'conversation-1',
+      channel: 'whatsapp',
       metadata: {
         otherField: 'preserved internally',
         lastHermesIncident: {
