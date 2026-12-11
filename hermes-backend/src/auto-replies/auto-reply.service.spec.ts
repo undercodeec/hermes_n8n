@@ -2512,6 +2512,48 @@ describe('AutoReplyService', () => {
     ).toContain('pendiente de confirmación');
   });
 
+  it('passes a WhatsApp-compatible lead, not a newer social lead, to callback tasks', async () => {
+    const harness = setupProcessHarness({
+      inboundContent: 'Llámame mañana',
+      hermesResponse: { response: 'Solicitud de llamada recibida.' },
+    });
+    harness.engine.selectedEngine.mockReturnValue('nous_hermes');
+    harness.engine.respond.mockResolvedValue({
+      replyText: 'Solicitud de llamada recibida.',
+      proposedActions: [{ type: 'request_callback' }],
+      engine: 'nous_hermes',
+      providerModel: 'hermes-agent',
+      traceId: 'inbound-recovery',
+      business: { decision: 'Llámame' },
+    });
+    const findLead = harness.prisma.lead.findFirst as jest.Mock;
+    findLead.mockImplementation((args: { where: { OR?: unknown[] } }) =>
+      Promise.resolve(
+        args.where.OR
+          ? { id: 'prior-whatsapp-lead' }
+          : { id: 'newer-social-lead' },
+      ),
+    );
+    await harness.service.process({
+      conversationId: 'conversation-1',
+      contactId: 'contact-1',
+      inboundMessageId: 'inbound-recovery',
+    });
+    expect(findLead).toHaveBeenCalledWith({
+      where: {
+        contactId: 'contact-1',
+        OR: [
+          { conversationId: null },
+          { conversation: { channel: 'whatsapp' } },
+        ],
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    expect(harness.tasks.requestCallback).toHaveBeenCalledWith(
+      expect.objectContaining({ leadId: 'prior-whatsapp-lead' }),
+    );
+  });
+
   it('records when an automatic reply is skipped by the AI quota', async () => {
     const harness = setupProcessHarness({
       hermesResponse: {

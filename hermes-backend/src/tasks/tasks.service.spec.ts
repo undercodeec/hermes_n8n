@@ -34,6 +34,13 @@ describe('TasksService callback requests', () => {
     };
     const tx = {
       $executeRaw: jest.fn().mockResolvedValue(1),
+      $queryRaw: jest.fn((strings: TemplateStringsArray) =>
+        Promise.resolve(
+          strings.join('?').includes('FROM "leads"')
+            ? [{ contactId: 'contact-1', conversationId: 'conversation-1' }]
+            : [{ channel: 'whatsapp', contactId: 'contact-1' }],
+        ),
+      ),
       task,
     };
     const prisma = {
@@ -81,6 +88,13 @@ describe('TasksService callback requests', () => {
     };
     const tx = {
       $executeRaw: jest.fn().mockResolvedValue(1),
+      $queryRaw: jest.fn((strings: TemplateStringsArray) =>
+        Promise.resolve(
+          strings.join('?').includes('FROM "leads"')
+            ? [{ contactId: 'contact-1', conversationId: 'conversation-1' }]
+            : [{ channel: 'whatsapp', contactId: 'contact-1' }],
+        ),
+      ),
       task: {
         findFirst: jest.fn().mockResolvedValue(existing),
         update: jest.fn(),
@@ -125,6 +139,13 @@ describe('TasksService callback requests', () => {
     };
     const tx = {
       $executeRaw: jest.fn().mockResolvedValue(1),
+      $queryRaw: jest.fn((strings: TemplateStringsArray) =>
+        Promise.resolve(
+          strings.join('?').includes('FROM "leads"')
+            ? [{ contactId: 'contact-1', conversationId: 'conversation-1' }]
+            : [{ channel: 'whatsapp', contactId: 'contact-1' }],
+        ),
+      ),
       task: {
         findFirst: jest.fn().mockResolvedValue(existing),
         update: jest.fn((args: UpdateArgs) => {

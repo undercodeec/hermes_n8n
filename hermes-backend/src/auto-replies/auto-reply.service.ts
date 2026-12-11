@@ -1500,7 +1500,15 @@ export class AutoReplyService {
         }),
         this.prisma.conversationState.findUnique({ where: { conversationId } }),
         this.prisma.lead.findFirst({
-          where: { contactId },
+          // This is a WhatsApp conversation context. A social lead for the
+          // same contact must not be passed to legacy WhatsApp task writers.
+          where: {
+            contactId,
+            OR: [
+              { conversationId: null },
+              { conversation: { channel: 'whatsapp' } },
+            ],
+          },
           orderBy: { createdAt: 'desc' },
         }),
         this.prisma.task.findMany({

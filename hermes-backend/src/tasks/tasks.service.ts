@@ -131,14 +131,45 @@ export class TasksService {
   }) {
     return this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${params.conversationId}))`;
+      await this.requireWhatsAppConversation(
+        tx,
+        params.conversationId,
+        params.contactId,
+        params.leadId,
+      );
       const existing = await tx.task.findFirst({
         where: {
           conversationId: params.conversationId,
+          AND: [
+            { OR: [{ originChannel: null }, { originChannel: 'whatsapp' }] },
+            {
+              OR: [
+                { leadId: null },
+                {
+                  lead: {
+                    contactId: params.contactId,
+                    OR: [
+                      { conversationId: null },
+                      { conversation: { channel: 'whatsapp' } },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
           type: TaskType.CALLBACK,
           status: { in: [TaskStatus.PENDING, TaskStatus.IN_PROGRESS] },
         },
         orderBy: { createdAt: 'desc' },
       });
+      if (existing?.leadId && existing.leadId !== params.leadId) {
+        await this.requireWhatsAppConversation(
+          tx,
+          params.conversationId,
+          params.contactId,
+          existing.leadId,
+        );
+      }
       const previousMetadata = this.objectMetadata(existing?.metadata);
       const sourceMessageIds = Array.isArray(previousMetadata.sourceMessageIds)
         ? previousMetadata.sourceMessageIds.filter(
@@ -176,6 +207,7 @@ export class TasksService {
       return tx.task.create({
         data: {
           conversationId: params.conversationId,
+          originChannel: 'whatsapp',
           leadId: params.leadId,
           type: TaskType.CALLBACK,
           status: TaskStatus.PENDING,
@@ -200,14 +232,45 @@ export class TasksService {
   }) {
     return this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${params.conversationId}))`;
+      await this.requireWhatsAppConversation(
+        tx,
+        params.conversationId,
+        params.contactId,
+        params.leadId,
+      );
       const existing = await tx.task.findFirst({
         where: {
           conversationId: params.conversationId,
+          AND: [
+            { OR: [{ originChannel: null }, { originChannel: 'whatsapp' }] },
+            {
+              OR: [
+                { leadId: null },
+                {
+                  lead: {
+                    contactId: params.contactId,
+                    OR: [
+                      { conversationId: null },
+                      { conversation: { channel: 'whatsapp' } },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
           type: TaskType.QUOTE,
           status: { in: [TaskStatus.PENDING, TaskStatus.IN_PROGRESS] },
         },
         orderBy: { createdAt: 'desc' },
       });
+      if (existing?.leadId && existing.leadId !== params.leadId) {
+        await this.requireWhatsAppConversation(
+          tx,
+          params.conversationId,
+          params.contactId,
+          existing.leadId,
+        );
+      }
       const previousMetadata = this.objectMetadata(existing?.metadata);
       const sourceMessageIds = Array.isArray(previousMetadata.sourceMessageIds)
         ? previousMetadata.sourceMessageIds.filter(
@@ -242,6 +305,7 @@ export class TasksService {
       return tx.task.create({
         data: {
           conversationId: params.conversationId,
+          originChannel: 'whatsapp',
           leadId: params.leadId,
           type: TaskType.QUOTE,
           status: TaskStatus.PENDING,
@@ -264,15 +328,46 @@ export class TasksService {
   }) {
     return this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${params.conversationId}))`;
+      await this.requireWhatsAppConversation(
+        tx,
+        params.conversationId,
+        params.contactId,
+        params.leadId,
+      );
       const existing = await tx.task.findFirst({
         where: {
           conversationId: params.conversationId,
+          AND: [
+            { OR: [{ originChannel: null }, { originChannel: 'whatsapp' }] },
+            {
+              OR: [
+                { leadId: null },
+                {
+                  lead: {
+                    contactId: params.contactId,
+                    OR: [
+                      { conversationId: null },
+                      { conversation: { channel: 'whatsapp' } },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
           type: TaskType.GENERAL,
           status: { in: [TaskStatus.PENDING, TaskStatus.IN_PROGRESS] },
           metadata: { path: ['actionStatus'], equals: 'PENDING_REVIEW' },
         },
         orderBy: { createdAt: 'desc' },
       });
+      if (existing?.leadId && existing.leadId !== params.leadId) {
+        await this.requireWhatsAppConversation(
+          tx,
+          params.conversationId,
+          params.contactId,
+          existing.leadId,
+        );
+      }
       const previousMetadata = this.objectMetadata(existing?.metadata);
       const sourceMessageIds = Array.isArray(previousMetadata.sourceMessageIds)
         ? previousMetadata.sourceMessageIds.filter(
@@ -311,6 +406,7 @@ export class TasksService {
       return tx.task.create({
         data: {
           conversationId: params.conversationId,
+          originChannel: 'whatsapp',
           leadId: params.leadId,
           type: TaskType.GENERAL,
           status: TaskStatus.PENDING,
@@ -320,6 +416,50 @@ export class TasksService {
         },
       });
     });
+  }
+
+  private async requireWhatsAppConversation(
+    tx: Prisma.TransactionClient,
+    conversationId: string,
+    contactId: string,
+    leadId?: string,
+  ): Promise<void> {
+    // Lock conversation and any newly supplied lead through create/update;
+    // do not trust caller-supplied IDs when attributing or reusing a task.
+    const rows = await tx.$queryRaw<
+      Array<{ channel: string; contactId: string }>
+    >`
+      SELECT "channel", "contactId" FROM "conversations" WHERE "id" = ${conversationId} FOR SHARE
+    `;
+    if (rows[0]?.channel !== 'whatsapp' || rows[0].contactId !== contactId) {
+      throw new NotFoundException('Conversación no encontrada');
+    }
+    if (leadId) {
+      const leads = await tx.$queryRaw<
+        Array<{ contactId: string; conversationId: string | null }>
+      >`
+        SELECT "contactId", "conversationId" FROM "leads" WHERE "id" = ${leadId} FOR SHARE
+      `;
+      if (!leads[0] || leads[0].contactId !== contactId) {
+        throw new NotFoundException('Lead no encontrado');
+      }
+      if (
+        leads[0].conversationId &&
+        leads[0].conversationId !== conversationId
+      ) {
+        const prior = await tx.$queryRaw<
+          Array<{ channel: string; contactId: string }>
+        >`
+          SELECT "channel", "contactId" FROM "conversations" WHERE "id" = ${leads[0].conversationId} FOR SHARE
+        `;
+        if (
+          prior[0]?.channel !== 'whatsapp' ||
+          prior[0].contactId !== contactId
+        ) {
+          throw new NotFoundException('Lead no encontrado');
+        }
+      }
+    }
   }
 
   private objectMetadata(value: Prisma.JsonValue | null | undefined) {
